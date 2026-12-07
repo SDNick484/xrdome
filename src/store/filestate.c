@@ -9,6 +9,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -36,38 +37,53 @@ uint64_t xrd_fnv1a64(uint64_t h, const void *data, size_t len)
     return h;
 }
 
-/* Hashes len bytes of f starting at off; false on a seek or short read. */
-static bool hash_range(FILE *f, off_t off, off_t len, uint64_t *h)
+/* Reads up to len bytes of fd at off without moving its offset: pread, or on
+ * Windows (no pread in the C runtime) a seek and read with the offset put back. */
+static ssize_t read_at(int fd, void *buf, size_t len, off_t off)
+{
+#ifdef _WIN32
+    __int64 cur = _lseeki64(fd, 0, SEEK_CUR);
+    if (cur < 0 || _lseeki64(fd, (__int64)off, SEEK_SET) < 0)
+        return -1;
+    int k = _read(fd, buf, (unsigned)len);
+    int e = errno;
+    if (_lseeki64(fd, cur, SEEK_SET) < 0)
+        return -1;
+    errno = e;
+    return k;
+#else
+    return pread(fd, buf, len, off);
+#endif
+}
+
+/* Hashes len bytes of fd starting at off; false on a read error or a short file. */
+static bool hash_range(int fd, off_t off, off_t len, uint64_t *h)
 {
     unsigned char buf[8192];
-    if (fseeko(f, off, SEEK_SET) != 0)
-        return false;
     while (len > 0) {
         size_t want = len < (off_t)sizeof buf ? (size_t)len : sizeof buf;
-        if (fread(buf, 1, want, f) != want)
+        ssize_t k = read_at(fd, buf, want, off);
+        if (k < 0 && errno == EINTR)
+            continue;
+        if (k <= 0)
             return false;
-        *h = xrd_fnv1a64(*h, buf, want);
-        len -= (off_t)want;
+        *h = xrd_fnv1a64(*h, buf, (size_t)k);
+        off += (off_t)k;
+        len -= (off_t)k;
     }
     return true;
 }
 
-int xrd_filestate_key(const char *path, char *key, size_t keylen)
+int xrd_filestate_key_fd(int fd, char *key, size_t keylen)
 {
     struct stat st;
-    if (!path || !key || stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+    if (fd < 0 || !key || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
         return -1;
 
     off_t size = st.st_size;
     off_t n = size < XRD_FILESTATE_CHUNK ? size : XRD_FILESTATE_CHUNK;
     uint64_t h = XRD_FNV1A64_INIT;
-
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return -1;
-    bool ok = hash_range(f, 0, n, &h) && hash_range(f, size - n, n, &h);
-    fclose(f);
-    if (!ok)
+    if (!hash_range(fd, 0, n, &h) || !hash_range(fd, size - n, n, &h))
         return -1;
 
     char tmp[XRD_FILESTATE_KEY_MAX];
@@ -76,6 +92,24 @@ int xrd_filestate_key(const char *path, char *key, size_t keylen)
         return -1;
     memcpy(key, tmp, (size_t)w + 1);
     return 0;
+}
+
+int xrd_filestate_key(const char *path, char *key, size_t keylen)
+{
+    struct stat st;
+    /* stat first: opening a FIFO or a device to find out what it is could block. */
+    if (!path || !key || stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return -1;
+#ifdef _WIN32
+    int fd = open(path, _O_RDONLY | _O_BINARY);
+#else
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+#endif
+    if (fd < 0)
+        return -1;
+    int r = xrd_filestate_key_fd(fd, key, keylen);
+    close(fd);
+    return r;
 }
 
 int xrd_filestate_dir(char *buf, size_t len)
@@ -471,12 +505,8 @@ static int make_dirs(const char *dir, char *err, size_t errlen)
 int xrd_filestate_save(const char *dir, const char *key, const xrd_filestate *st,
                        const char *video_path, char *err, size_t errlen)
 {
-    char label[PATH_MAX * 2], rec[PATH_MAX], tmp[PATH_MAX], date[16], text[PATH_MAX * 2 + 512];
+    char label[PATH_MAX * 2];
 
-    if (strchr(key, '/')) {
-        set_err(err, errlen, "invalid record key '%s'", key);
-        return -1;
-    }
     if (xrd_platform_path_absolute(xrd_platform_current(), video_path)) {
         snprintf(label, sizeof label, "%s", video_path);
     } else {
@@ -484,6 +514,18 @@ int xrd_filestate_save(const char *dir, const char *key, const xrd_filestate *st
         if (!getcwd(cwd, sizeof cwd))
             cwd[0] = '\0';
         snprintf(label, sizeof label, "%s/%s", cwd, video_path);
+    }
+    return xrd_filestate_save_labeled(dir, key, st, label, err, errlen);
+}
+
+int xrd_filestate_save_labeled(const char *dir, const char *key, const xrd_filestate *st,
+                               const char *label, char *err, size_t errlen)
+{
+    char rec[PATH_MAX], tmp[PATH_MAX], date[16], text[PATH_MAX * 2 + 512];
+
+    if (strchr(key, '/')) {
+        set_err(err, errlen, "invalid record key '%s'", key);
+        return -1;
     }
     time_t now = time(NULL);
     struct tm tm;

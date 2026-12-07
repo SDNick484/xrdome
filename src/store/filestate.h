@@ -42,8 +42,15 @@ typedef struct {
 uint64_t xrd_fnv1a64(uint64_t h, const void *data, size_t len);
 
 /* 0 and key "<size>-<16 hex>"; -1 if path is not a readable regular file
- * (after following symlinks) or key does not fit. */
+ * (after following symlinks) or key does not fit. Opens path and calls
+ * xrd_filestate_key_fd. */
 int xrd_filestate_key(const char *path, char *key, size_t keylen);
+
+/* The same key as xrd_filestate_key for the same bytes, read through an open
+ * descriptor (Android: the one the system file picker returns). Reads with
+ * pread, so fd's offset is left where it was. -1 if fd is not a readable
+ * regular file or key does not fit. */
+int xrd_filestate_key_fd(int fd, char *key, size_t keylen);
 
 /* ".../xrdome/files" per Global Constraints ($XDG_STATE_HOME, else
  * $HOME/.local/state; Windows: %LOCALAPPDATA%; xrd_platform_user_path);
@@ -92,6 +99,12 @@ xrd_fs_status xrd_filestate_load(const char *record_path, xrd_filestate *out,
  * "<key>.ini". video_path is made absolute for the label. 0, or -1 with err. */
 int xrd_filestate_save(const char *dir, const char *key, const xrd_filestate *st,
                        const char *video_path, char *err, size_t errlen);
+
+/* xrd_filestate_save with the record's path label written as given (control
+ * characters still become '?'): Android, where the file is a content URI and
+ * the label is the picker's display name. */
+int xrd_filestate_save_labeled(const char *dir, const char *key, const xrd_filestate *st,
+                               const char *label, char *err, size_t errlen);
 
 /* 1 deleted, 0 no such record, -1 error. */
 int xrd_filestate_delete(const char *dir, const char *key);

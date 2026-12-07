@@ -47,6 +47,22 @@ What the phone says instead:
 The field of view is the VITURE Pro XR's (43 degrees, from the shared core's device table); there
 is no head tracking yet, so the picture stays fixed straight ahead.
 
+### Per-file memory
+
+Like the Linux player, the app remembers each film's view: zoom, swap-eyes and the content FOV. They
+are restored when the film is opened (the phone shows `settings: restored zoom=0.75 swap=yes`, for
+example) and saved when playback stops (Stop, Home, a call, the screen locking, or the glasses
+unplugged). Nothing is written while the view is still the default.
+
+A film is recognised by its contents, not its name or folder: its size and its first and last 64
+KiB, the same key the Linux player uses. Renaming or moving the film keeps its settings; editing it
+starts afresh. The records are the Linux player's `<key>.ini` files, in the app's private storage
+(`files/files/` under the app's data directory), so uninstalling the app removes them. Each record
+names the film by the display name the file picker gave.
+
+The playback screen this hooks into arrives with plan Task 6; until then there is nothing to
+remember.
+
 Requirements: Android 13 or later (`minSdk 33`), a 64-bit ARM phone (`arm64-v8a` only).
 
 ## Install a CI build
