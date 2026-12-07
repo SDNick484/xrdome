@@ -1501,6 +1501,38 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   (`map_angles`), not with a flag. If the IMU does not start, stop: Tasks 8 and 9 wait and option B
   comes back to the owner.
 
+## Android Task 12: per-file memory (issue #113, 2026-12-07)
+- Spec 5.7, plan Task 12. Core: `xrd_filestate_key_fd(fd, key, keylen)` hashes the same bytes as
+  `xrd_filestate_key` (size, first and last 64 KiB, FNV-1a) with `pread`, so the descriptor's offset
+  is untouched; `xrd_filestate_key` now opens the path and calls it (Windows: a seek and `_read` with
+  the offset put back, the file opened `_O_BINARY`). Linux keys are unchanged (`key_fd_matches_path`
+  checks every size class against the path key). New `xrd_filestate_save_labeled`: the record's
+  `path =` label written as given; `xrd_filestate_save` makes the path absolute and calls it.
+- Android: `NativeBridge.loadRecord(h, fd, dir, label): String` and `saveRecord(h, fd, dir, label)` in
+  `jni_bridge.c`; dir is `FileMemory.dir(filesDir)` (`filesDir/files`), label the picker's display
+  name. Load applies the record's zoom, swap-eyes and content FOV to the render loop and returns the
+  restored line (`xrd_filestate_describe` of those three, "" if none). Save follows the Linux rules:
+  nothing written while nothing is set and there was no record, nor when it equals what was loaded;
+  every other field of a loaded record (layout, convergence, position, ...) is written back as it
+  was; a record from a newer xrdome or one that does not parse is ignored and never overwritten
+  (logged to logcat). The render loop gained `xrd_loop_view` (zoom, swap, content FOV), used by the
+  eye pass from the next draw on; defaults zoom 1, no swap, 180x180, so the pattern is unchanged.
+- Deviation: `PlayerActivity.kt` (Task 6, #107) is not on `main` yet, so the wiring stops one call
+  short of it: `RenderThread.remember(RememberedFile(fd, label, dir)) { line -> ... }` loads after the
+  context is made, and `RenderThread.finish()` saves before the context goes (the Review Focus
+  teardown path: Stop, Home, the screen locking, the glasses unplugged). Task 6 calls `remember`
+  after `begin`, shows `FileMemory.restoredMessage(line)`, and keeps the `ParcelFileDescriptor` open
+  until `finish` has returned. Nothing changes zoom, swap or the content FOV at run time until the
+  touchpad (Task 6), so the save path only ever writes back what was loaded.
+- Tests: `key_fd_matches_path`, `key_fd_keeps_offset`, `save_labeled_keeps_label` (cmocka);
+  `FileMemoryTest` (JVM). The JNI and Kotlin build, lint and unit tests are proven by the `android`
+  workflow only (no JDK or Android SDK here).
+- Owner steps, not yet run (after Task 6 lands and calls `remember`): play a film, change the zoom
+  and swap the eyes, stop; open it again and check the phone shows `settings: restored ...` and the
+  view comes back; rename the file and open it again (restored); `adb shell run-as
+  io.github.sdnick484.xrdome ls files/files` shows one `<size>-<hash>.ini`, and its `path =` line is
+  the picker's display name.
+
 ## Decisions
 - Architecture B: one C11 process, libmpv render API + own GL projection pass. meson, cmocka.
 - Pose sources are pluggable; XRLinuxDriver is reached over UDP only. Never link or ship

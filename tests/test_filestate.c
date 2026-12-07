@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <cmocka.h>
 
@@ -191,6 +192,56 @@ static void key_buffer_too_small(void **state)
     char p[128], key[8];
     make_pattern_file(p, sizeof p, "small", 100);
     assert_int_equal(xrd_filestate_key(p, key, 8), -1);
+}
+
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
+
+/* The key read through a descriptor is the key read by path, for every size
+ * class: empty, under one chunk, exactly one, overlapping chunks, apart. */
+static void key_fd_matches_path(void **state)
+{
+    (void)state;
+    static const size_t sizes[] = { 0, 1, 100, 65535, 65536, 65537, 131072, 131073, 200000 };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        char p[128], name[32], by_path[XRD_FILESTATE_KEY_MAX], by_fd[XRD_FILESTATE_KEY_MAX];
+        snprintf(name, sizeof name, "f%zu", sizes[i]);
+        make_pattern_file(p, sizeof p, name, sizes[i]);
+        assert_int_equal(xrd_filestate_key(p, by_path, sizeof by_path), 0);
+        int fd = open(p, O_RDONLY | O_BINARY);
+        assert_true(fd >= 0);
+        assert_int_equal(xrd_filestate_key_fd(fd, by_fd, sizeof by_fd), 0);
+        close(fd);
+        assert_string_equal(by_fd, by_path);
+    }
+
+    char key[XRD_FILESTATE_KEY_MAX];
+    assert_int_equal(xrd_filestate_key_fd(-1, key, sizeof key), -1);
+#ifndef _WIN32 /* no descriptor for a directory there */
+    int dfd = open(g_dir, O_RDONLY);
+    assert_true(dfd >= 0);
+    assert_int_equal(xrd_filestate_key_fd(dfd, key, sizeof key), -1);
+    close(dfd);
+#endif
+}
+
+/* The caller's offset is where it was: the decoder may already be reading. */
+static void key_fd_keeps_offset(void **state)
+{
+    (void)state;
+    char p[128], key[XRD_FILESTATE_KEY_MAX];
+    make_pattern_file(p, sizeof p, "offset", 200000);
+    int fd = open(p, O_RDONLY | O_BINARY);
+    assert_true(fd >= 0);
+    assert_int_equal((long)lseek(fd, 1234, SEEK_SET), 1234);
+    assert_int_equal(xrd_filestate_key_fd(fd, key, sizeof key), 0);
+    assert_int_equal((long)lseek(fd, 0, SEEK_CUR), 1234);
+    unsigned char b = 0;
+    assert_int_equal((int)read(fd, &b, 1), 1);
+    assert_int_equal(b, (unsigned char)((1234 * 7 + 3) & 0xff));
+    close(fd);
+    assert_string_equal(key, key_of(p));
 }
 
 static void dir_selection(void **state)
@@ -599,6 +650,31 @@ static void save_relative_path_label(void **state)
     assert_non_null(realpath(g_dir, real));
     snprintf(want, sizeof want, "path = %s/clip.mp4\n", real);
     assert_non_null(strstr(text, want));
+}
+
+/* Android: the label is the picker's display name, written as given, and the
+ * record loads back like any other. */
+static void save_labeled_keeps_label(void **state)
+{
+    (void)state;
+    char dir[160], rec[200], err[128] = "", text[1024] = "";
+    snprintf(dir, sizeof dir, "%s/files", g_dir);
+    xrd_filestate st = make_state(XRD_SET_ZOOM | XRD_SET_SWAP | XRD_SET_CONTENT_FOV | XRD_SET_PROJ);
+    assert_int_equal(xrd_filestate_save_labeled(dir, "k-2", &st, "Film 180.mp4", err, sizeof err),
+                     0);
+    snprintf(rec, sizeof rec, "%s/k-2.ini", dir);
+    FILE *f = fopen(rec, "r");
+    assert_non_null(f);
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    text[n] = '\0';
+    fclose(f);
+    assert_non_null(strstr(text, "\npath = Film 180.mp4\n"));
+
+    xrd_filestate back;
+    assert_int_equal(xrd_filestate_load(rec, &back, err, sizeof err), XRD_FS_OK);
+    assert_true(xrd_filestate_equal(&back, &st));
+
+    assert_int_equal(xrd_filestate_save_labeled(dir, "a/b", &st, "x", err, sizeof err), -1);
 }
 
 static void save_fails_cleanly(void **state)
@@ -1158,6 +1234,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(key_rejects_non_files, setup, teardown),
         cmocka_unit_test_setup_teardown(key_follows_symlink, setup, teardown),
         cmocka_unit_test_setup_teardown(key_buffer_too_small, setup, teardown),
+        cmocka_unit_test_setup_teardown(key_fd_matches_path, setup, teardown),
+        cmocka_unit_test_setup_teardown(key_fd_keeps_offset, setup, teardown),
         cmocka_unit_test_setup_teardown(dir_selection, setup, teardown),
         cmocka_unit_test_setup_teardown(format_only_set_fields, setup, teardown),
         cmocka_unit_test_setup_teardown(format_all_fields, setup, teardown),
@@ -1174,6 +1252,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(record_path, setup, teardown),
         cmocka_unit_test_setup_teardown(save_load_delete, setup, teardown),
         cmocka_unit_test_setup_teardown(save_relative_path_label, setup, teardown),
+        cmocka_unit_test_setup_teardown(save_labeled_keeps_label, setup, teardown),
         cmocka_unit_test_setup_teardown(save_fails_cleanly, setup, teardown),
         cmocka_unit_test_setup_teardown(save_fails_unwritable_dir, setup, teardown),
         cmocka_unit_test_setup_teardown(load_oversize, setup, teardown),

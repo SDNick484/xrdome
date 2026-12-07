@@ -37,10 +37,24 @@ void xrd_render_loop_set_video_size(xrd_render_loop *rl, int w, int h);
  * quadrant texture) instead of the video, from the next draw on. */
 void xrd_render_loop_show_pattern(xrd_render_loop *rl);
 
+/* The view settings per-file memory restores and saves (spec 5.7). */
+typedef struct {
+    float zoom;                     /* xrd_view_geometry's zoom, 1 = the glasses' own FOV */
+    bool swap;                      /* swap the eyes */
+    float content_hfov, content_vfov; /* degrees the video covers, (0, 180] */
+} xrd_loop_view;
+
+/* zoom 1, eyes not swapped, content 180 x 180: what the loop starts with. */
+void xrd_render_loop_default_view(xrd_loop_view *v);
+/* From the next draw on. A zoom outside [XRD_ZOOM_MIN, XRD_ZOOM_MAX] (values.h) or a content FOV
+ * outside (0, 180] keeps that field as it was. */
+void xrd_render_loop_set_view(xrd_render_loop *rl, const xrd_loop_view *v);
+void xrd_render_loop_get_view(const xrd_render_loop *rl, xrd_loop_view *v);
+
 /* One display vsync: on new_frame (the caller has just called updateTexImage), the copy pass
  * draws the OES texture through st (column-major 4x4) into the copy target; then the eye pass
- * draws the pattern or the copy target (black before the first copy) at zoom 1, half-equirect,
- * SBS left-right, and the surface is swapped. frame_time_ns is the Choreographer frame time
+ * draws the pattern or the copy target (black before the first copy) half-equirect, SBS
+ * left-right, with the view settings (xrd_render_loop_set_view), and the surface is swapped. frame_time_ns is the Choreographer frame time
  * (unused until the timing log, Task 6). false, with err filled, when the copy pass or the swap
  * failed (a lost surface): the caller stops drawing. */
 bool xrd_render_loop_draw(xrd_render_loop *rl, bool new_frame, const float st[16],

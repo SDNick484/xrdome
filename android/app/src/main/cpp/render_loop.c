@@ -15,6 +15,7 @@
 #include "render/renderer_gl.h"
 #include "track/tracker.h"
 #include "util/timing.h"
+#include "values.h"
 
 /* GL_OES_EGL_image_external; defined here rather than mixing in GLES2/gl2ext.h. */
 #ifndef GL_TEXTURE_EXTERNAL_OES
@@ -40,6 +41,7 @@ struct xrd_render_loop {
     int video_w, video_h;
     xrd_pose_source *pose;
     xrd_tracker *trk;
+    xrd_loop_view view;
 };
 
 static void tracker_log(const char *msg, void *user)
@@ -153,6 +155,7 @@ xrd_render_loop *xrd_render_loop_new(struct ANativeWindow *win, int out_w, int o
     rl->out_w = out_w;
     rl->out_h = out_h;
     rl->fov_diag = fov_diag;
+    xrd_render_loop_default_view(&rl->view);
     if (!egl_setup(rl, win, err, errlen))
         return NULL; /* egl_fail freed rl */
 
@@ -236,6 +239,32 @@ void xrd_render_loop_show_pattern(xrd_render_loop *rl)
     rl->show_pattern = rl->pattern_tex != 0;
 }
 
+void xrd_render_loop_default_view(xrd_loop_view *v)
+{
+    v->zoom = 1.0f;
+    v->swap = false;
+    v->content_hfov = 180.0f;
+    v->content_vfov = 180.0f;
+}
+
+void xrd_render_loop_set_view(xrd_render_loop *rl, const xrd_loop_view *v)
+{
+    if (v->zoom >= XRD_ZOOM_MIN && v->zoom <= XRD_ZOOM_MAX)
+        rl->view.zoom = v->zoom;
+    rl->view.swap = v->swap;
+    if (v->content_hfov > 0.0f && v->content_hfov <= 180.0f && v->content_vfov > 0.0f &&
+        v->content_vfov <= 180.0f) {
+        rl->view.content_hfov = v->content_hfov;
+        rl->view.content_vfov = v->content_vfov;
+        xrd_renderer_set_content_fov(rl->r, v->content_hfov, v->content_vfov);
+    }
+}
+
+void xrd_render_loop_get_view(const xrd_render_loop *rl, xrd_loop_view *v)
+{
+    *v = rl->view;
+}
+
 bool xrd_render_loop_draw(xrd_render_loop *rl, bool new_frame, const float st[16],
                           int64_t frame_time_ns, char *err, size_t errlen)
 {
@@ -256,11 +285,12 @@ bool xrd_render_loop_draw(xrd_render_loop *rl, bool new_frame, const float st[16
         xrd_draw_params dp = {
             .proj = XRD_PROJ_HEQUIRECT,
             .layout = XRD_LAYOUT_SBS_LR,
+            .swap_eyes = rl->view.swap,
             .trilinear = false, /* no mipmaps in M3 (spec 5.3) */
         };
         float eye_aspect = (float)(rl->out_w / 2) / (float)rl->out_h;
-        xrd_view_geometry(XRD_PROJ_HEQUIRECT, XRD_ZOOM_SCREEN, rl->fov_diag, eye_aspect, 1.0f,
-                          1.0, &dp.geom);
+        xrd_view_geometry(XRD_PROJ_HEQUIRECT, XRD_ZOOM_SCREEN, rl->fov_diag, eye_aspect,
+                          rl->view.zoom, 1.0, &dp.geom);
         xrd_renderer_draw(rl->r, tex, rot, &dp, rl->out_w, rl->out_h);
     } else {
         glClearColor(0.f, 0.f, 0.f, 1.f);
