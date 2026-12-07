@@ -77,6 +77,9 @@ static bool hash_range(int fd, off_t off, off_t len, uint64_t *h)
 int xrd_filestate_key_fd(int fd, char *key, size_t keylen)
 {
     struct stat st;
+    /* The size comes from the open file: Windows' stat() describes a symbolic link
+     * itself (size 0), not its target, so a path-based size gave every symlinked
+     * video the same key. */
     if (fd < 0 || !key || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
         return -1;
 

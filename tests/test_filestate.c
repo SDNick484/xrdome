@@ -19,6 +19,9 @@
 
 #include "store/filestate.h"
 #include "test_compat.h"
+#ifdef _WIN32
+#include <windows.h> /* CreateSymbolicLinkA */
+#endif
 
 static char g_dir[64];
 static char *g_old_xdg, *g_old_home;
@@ -169,12 +172,17 @@ static void key_follows_symlink(void **state)
 {
     (void)state;
     char p[128], l[128];
-#ifdef _WIN32
-    skip(); /* symlinks need a privilege on Windows */
-#endif
     make_pattern_file(p, sizeof p, "target", 200000);
     snprintf(l, sizeof l, "%s/link", g_dir);
+#ifdef _WIN32
+    /* Windows' stat() gives a link size 0; the key must still be the target's.
+     * Creating a link needs Developer Mode or an elevated process (CI has one).
+     * The target is relative ("target" beside the link): no slash conversion. */
+    if (!CreateSymbolicLinkA(l, "target", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+        skip();
+#else
     assert_int_equal(symlink(p, l), 0);
+#endif
     assert_string_equal(key_of(l), key_of(p));
 }
 

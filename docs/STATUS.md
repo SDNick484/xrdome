@@ -1190,6 +1190,30 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   scale, SBS mode, d3d11va-copy, whether mpv needs anything loaded at run time that the DLL walk cannot
   see), `build.ps1` (winget, the first MSYS2 update) and the CI step's real `ntldd` output.
 
+## Windows hardware run (issue #82, 2026-12-07)
+- Desktop: Windows 11 Pro 10.0.26200, Ryzen 7 9800X3D, RTX 5070 Ti, mains power; CI's zip from
+  `fe9a1ba` unzipped to a path with a space and a non-ASCII letter. Both glasses in SBS. Details,
+  captures and tables: [windows-desktop-2026-12.md](hardware/windows-desktop-2026-12.md).
+- Works: `--version` from the non-ASCII path; the refusal and output list when no 3840x1080 display
+  exists; fullscreen on the right glasses by default (the first 3840x1080 display) and with
+  `--output VITURE` or `--output "Air 2 Pro"`; per-file save and restore in
+  `%LOCALAPPDATA%\xrdome\files\`.
+- Timing: `d3d11va-copy` (the default) and `nvdec-copy` presented 3600 of 3600 frames with 0 missed
+  vsyncs on 4320x2160 H.264 and 2880x1440 AV1 at 60 fps, on the Viture and (`d3d11va-copy`) on the
+  XREAL; p99 interval 17.2 to 17.3 ms. Load with `d3d11va-copy` on the H.264 file: 0.27 of a core,
+  GPU 3D 12%, video decode 10%; `nvdec-copy` 0.14 of a core.
+- Zero-copy under WGL does not exist: `--hwdec d3d11va` and `--hwdec nvdec` decode in software
+  (`hwdec: no`). Presentation still held 60 Hz (one miss, the first frame), but whether mpv dropped
+  video frames is not known (nobody watched).
+- ANGLE decision (owner): pending. By the issue's rule (copy decoders at 60 fps with no more than
+  about 1% missed), ANGLE is an optimisation, not a need.
+- Fixed in the same PR: the per-file key took the size from `stat()`, which on Windows describes a
+  symbolic link (size 0), so all symlinked videos shared the record `0-cbf29ce484222325.ini`; it now
+  uses `fstat()` on the open file. The hwdec warning no longer reads "is 'd3d11va-copy', not
+  d3d11va-copy" when the copy decoder is the one asked for ("not zero-copy").
+- Not run: anything by eye (smoothness, keys, the software runs' frame drops), the display-scale
+  check, head tracking (`xrdome-pose-viture` needs VITURE's SDK and is not in the zip).
+
 ## Pose helper for VITURE's SDK (issue #64, 2026-11-19)
 - `helpers/xrdome-pose-viture/`: a separate C11 program, MIT licensed (its own `LICENSE`), that reads
   the head pose through VITURE's Glasses SDK (2.4.2 read: `viture_glasses_provider.h`,
