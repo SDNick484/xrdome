@@ -1511,8 +1511,11 @@ int main(int argc, char **argv)
             xrd_player_texture_size(p, &shown_w, &shown_h);
             if (!xrd_hwdec_is_zero_copy(hw)) {
                 /* "not vaapi" on Linux by default: the smoke tests match it. */
-                snprintf(err, sizeof err, "hardware decoding is '%s', not %s",
-                         hw[0] ? hw : "unknown", hwdec);
+                if (strcmp(hw, hwdec) == 0) /* a "-copy" decoder that was asked for */
+                    snprintf(err, sizeof err, "hardware decoding is '%s', not zero-copy", hw);
+                else
+                    snprintf(err, sizeof err, "hardware decoding is '%s', not %s",
+                             hw[0] ? hw : "unknown", hwdec);
                 const char *note = xrd_platform_hwdec_note(plat);
                 if (cfg.require_hwdec) {
                     char why[sizeof err + 160];

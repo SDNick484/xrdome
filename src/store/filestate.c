@@ -55,16 +55,22 @@ static bool hash_range(FILE *f, off_t off, off_t len, uint64_t *h)
 int xrd_filestate_key(const char *path, char *key, size_t keylen)
 {
     struct stat st;
+    /* stat first, so a FIFO is never opened (the open would block) */
     if (!path || !key || stat(path, &st) != 0 || !S_ISREG(st.st_mode))
         return -1;
-
-    off_t size = st.st_size;
-    off_t n = size < XRD_FILESTATE_CHUNK ? size : XRD_FILESTATE_CHUNK;
-    uint64_t h = XRD_FNV1A64_INIT;
 
     FILE *f = fopen(path, "rb");
     if (!f)
         return -1;
+    /* The size comes from the open file: Windows' stat() describes a symbolic link
+     * itself (size 0), not its target, which every symlinked video then shared. */
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fclose(f);
+        return -1;
+    }
+    off_t size = st.st_size;
+    off_t n = size < XRD_FILESTATE_CHUNK ? size : XRD_FILESTATE_CHUNK;
+    uint64_t h = XRD_FNV1A64_INIT;
     bool ok = hash_range(f, 0, n, &h) && hash_range(f, size - n, n, &h);
     fclose(f);
     if (!ok)
