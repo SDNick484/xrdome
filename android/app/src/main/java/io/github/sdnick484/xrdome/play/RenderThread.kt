@@ -46,6 +46,7 @@ class RenderThread(
     private val frameAvailable = AtomicBoolean(false)
     private val stMatrix = FloatArray(16).also { android.opengl.Matrix.setIdentityM(it, 0) }
     private var running = false
+    private var remembered: RememberedFile? = null
 
     /** Starts the thread; it makes the context and, with [pattern], shows the test pattern. */
     fun begin(pattern: Boolean) {
@@ -94,15 +95,30 @@ class RenderThread(
         Choreographer.getInstance().postFrameCallback(this)
     }
 
+    /**
+     * Per-file memory (spec 5.7): restores [file]'s zoom, swap-eyes and content FOV now (after
+     * the context is made, so call it after [begin]) and saves them in [finish], before the
+     * context goes. [onRestored] gets the restored settings line ("" if none) on the render
+     * thread.
+     */
+    fun remember(file: RememberedFile, onRestored: (String) -> Unit) {
+        handler.post {
+            if (handle == 0L) return@post
+            remembered = file
+            onRestored(NativeBridge.loadRecord(handle, file.fd, file.dir, file.label))
+        }
+    }
+
     /** The decoder's output size, for the copy pass's target (Task 6 calls it). */
     fun setVideoSize(w: Int, h: Int) {
         handler.post { if (handle != 0L) NativeBridge.setVideoSize(handle, w, h) }
     }
 
     /**
-     * Stops drawing, releases the SurfaceTexture and the EGL context and surface, and ends the
-     * thread. Waits (up to 2 s) for the release, so the caller's Surface is no longer drawn into
-     * when it returns: call it from SurfaceHolder.Callback.surfaceDestroyed at the latest.
+     * Stops drawing, saves the [remember]ed file's record, releases the SurfaceTexture and the EGL
+     * context and surface, and ends the thread. Waits (up to 2 s) for the release, so the caller's
+     * Surface is no longer drawn into (and a remembered descriptor no longer read) when it returns:
+     * call it from SurfaceHolder.Callback.surfaceDestroyed at the latest.
      */
     fun finish() {
         val done = CountDownLatch(1)
@@ -118,6 +134,10 @@ class RenderThread(
         Choreographer.getInstance().removeFrameCallback(this)
         surfaceTexture?.release()
         surfaceTexture = null
+        val file = remembered
+        if (handle != 0L && file != null)
+            NativeBridge.saveRecord(handle, file.fd, file.dir, file.label)
+        remembered = null
         if (handle != 0L) NativeBridge.destroy(handle)
         handle = 0L
     }

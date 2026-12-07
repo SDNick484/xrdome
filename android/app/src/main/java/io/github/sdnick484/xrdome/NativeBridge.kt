@@ -47,6 +47,23 @@ object NativeBridge {
      */
     external fun draw(h: Long, newFrame: Boolean, stMatrix: FloatArray, frameTimeNs: Long): Boolean
 
+    // Per-file memory (spec 5.7): the core's filestate records, keyed as on Linux by the file's
+    // size and first and last 64 KiB, read through [fd] (the picker's descriptor; its offset is
+    // left alone). [dir] is FileMemory.dir (filesDir/files), [label] the picker's display name.
+
+    /**
+     * Reads the file's record and applies its zoom, swap-eyes and content FOV to the render loop.
+     * Returns the restored settings line ("zoom=0.75 swap=yes content-fov=120x90"), "" if none.
+     */
+    external fun loadRecord(h: Long, fd: Int, dir: String, label: String): String
+
+    /**
+     * Writes the file's record with the render loop's zoom, swap-eyes and content FOV when they
+     * differ from what [loadRecord] read (or nothing was read and they differ from the defaults).
+     * Call before [destroy].
+     */
+    external fun saveRecord(h: Long, fd: Int, dir: String, label: String)
+
     /** Releases the context, the surface and everything [create] made. 0 is accepted. */
     external fun destroy(h: Long)
 
