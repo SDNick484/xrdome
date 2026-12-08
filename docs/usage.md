@@ -37,6 +37,25 @@ add a rule for vendor `35ca`). `yaw`, `pitch` and `roll` (`1` or `-1`) flip an a
 xrdome exits with `viture-usb: the glasses did not start the IMU`. At exit it prints how many bad
 packets it dropped. The `fd=N` form is for the Android app, which opens the device itself.
 
+### Head tracking straight from the XREAL Air 2 Pro (`xreal-usb`, experimental)
+
+The same for the XREAL Air 2 Pro (`3318:0432`), from the protocol of ar-drivers-rs (see
+[Licence](licence.md)). Not yet checked through usbfs on Linux, nor on the head. The backend needs
+the interrupt endpoints of interface 3 (IMU) and 4 (MCU); read them from `lsusb -v`:
+
+```sh
+lsusb -d 3318:0432                     # Bus 003 Device 009: ID 3318:0432 ...
+lsusb -v -d 3318:0432 | grep -E 'bInterfaceNumber|bEndpointAddress'
+./build/xrdome --pose xreal-usb:dev=/dev/bus/usb/003/009,imu_in=0x83,mcu_in=0x84,mcu_out=0x04 file.mp4
+```
+
+(The endpoint numbers above are an example: use what `lsusb` shows.) Add `imu_out=0xNN` when
+interface 3 has an OUT endpoint; without it the IMU commands go as HID SET_REPORT control
+transfers. Opening takes 1 to 5 s while the backend reads the glasses' factory biases. Then keep
+the glasses still for 5 s while the backend measures the gyro's offset: until then the view
+follows tilt only. The heading drifts slowly (no magnetometer); `R` recentres. `yaw`, `pitch` and
+`roll` flip an axis as above. At exit it prints how many bad packets it dropped.
+
 ## Keys
 
 | Key | Action |
@@ -104,7 +123,8 @@ start gives a tilted picture, and `R` does not correct that. Hold your head leve
 ## Flags
 
 `--pose SPEC` (`null`, `udp-opentrack` with `port`, `yaw`, `pitch`, `roll`, or `viture-usb` with
-`dev=/dev/bus/usb/BBB/DDD` or `fd=N` and `yaw`, `pitch`, `roll`; Linux only), `--output NAME`,
+`dev=/dev/bus/usb/BBB/DDD` or `fd=N` and `yaw`, `pitch`, `roll`, or `xreal-usb` with the same plus
+`imu_in`, `mcu_in`, `mcu_out` and optional `imu_out`; Linux only), `--output NAME`,
 `--device viture-pro|xreal-air2pro`, `--zoom F`, `--proj auto|hequirect|flat`,
 `--layout auto|sbs-lr|sbs-rl|tb-lr|tb-rl|mono`, `--packing auto|half|full`,
 `--zoom-mode screen|magnify`, `--screen fixed|locked`, `--screen-curve off|R`, `--mipmap on|off`,

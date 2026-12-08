@@ -1621,6 +1621,62 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   reply) is kept outside the repository for Task 10's fixtures. Not covered: the crate itself, Linux
   usbfs, the config JSON (biases), and calibration.
 
+## Android Task 10: XREAL Air 2 Pro protocol, `xreal-usb` pose backend (issue #111, 2026-12-07)
+- Spec 5.6, plan Task 10, after H6. New core files (in `src/core_sources.txt`):
+  `pose/xreal_proto.c` (frames, CRC-32, IMU samples, the config biases, display modes, the gyro
+  calibration and the orientation filter) and `pose/pose_xreal_usb.c` (the backend); header
+  `pose/xreal_proto.h`. `usbfs` gains `xrd_usbfs_hid_io` (HID SET_REPORT writes for a HID
+  interface without an OUT endpoint). Linux behaviour with the other pose sources is unchanged.
+- Protocol facts from badicsalex/ar-drivers-rs `src/nreal_air.rs` and `src/util.rs` (MIT, commit
+  `56bfa48`, crediting thejackimonster's nrealAirLinuxDriver), written in C; notice in
+  `xreal_proto.c`, credit in `docs/licence.md`. No XRLinuxDriver source.
+- Spec string: `xreal-usb:fd=N` (Android) or `dev=/dev/bus/usb/BBB/DDD` (Linux, claims interfaces 3
+  and 4), with `imu_in`, `mcu_in`, `mcu_out` (no defaults), optional `imu_out`, and `yaw`, `pitch`,
+  `roll`. API: `xrd_pose_xreal_usb_alloc_io(imu, mcu)` (pose_internal.h), `bool
+  xrd_pose_calibrating(s)` (a new optional `calibrating` member of `xrd_pose_source`; false for
+  the other backends), `xrd_pose_xreal_dropped(s)`; display mode through
+  `xrd_pose_display_mode`/`xrd_pose_set_display_mode`. `xrdome` prints the dropped count at exit.
+- Open: stream off (`0x19` 0, reply within 1 s or open fails), config length (`0x14`) and parts
+  (`0x15`) within 4 s for `IMU.device_1.accel_bias`/`gyro_bias` (best effort: without them the
+  biases are 0), stream on. Close: stream off. The crate reads the config the same way.
+- Display modes: mirror 60 Hz (1) is `XRD_DISPLAY_MODE_1080`, SBS 60 (3) `_SBS_3840`, mirror 90
+  (10) `_1080_90`, mirror 120 (11) `_1080_120`, SBS 90 (9) `_SBS_3840_90`. The XREAL-only modes
+  (SBS 72 Hz 4, mirror 72 Hz 5, half-SBS 8, and any unknown byte) read as
+  `XRD_XREAL_DISPLAY_MODE_OTHER(m)` = `0x100 | m`, so the app can restore what it read; a set
+  accepts only the eight known modes (EINVAL, nothing sent, for anything else). Read retries and
+  the tolerance of an unanswered set follow `viture-usb`. With the app's current `DisplayMode`
+  rules (from #126) an `OTHER` mode is left alone (no switch, nothing to restore); the backend can
+  restore one if Task 11 chooses to switch from it.
+- Calibration and filter (xrdome's own; the crate stops at raw samples): from open the backend
+  reports `calibrating` until 5 s of device time pass with the glasses still (blocks of 250 ms; a
+  block mean over 5 deg/s, 4 deg/s from the window's mean, a 2 degree tilt change, |a| off 1 g by
+  0.1 g, or a sample 20 deg/s off restarts the window); meanwhile the pose is the smoothed
+  accelerometer's tilt with heading 0. Then the gyro less the measured offset is integrated on the
+  device's timestamps with a proportional pull toward gravity (gain 0.5). No magnetometer: the
+  heading drifts with what is left of the offset. Thresholds were set from H6's 0.5 s capture,
+  where 40 ms means wandered by up to 4 deg/s on a desk.
+- Fixtures (`tests/fixtures/xreal/`): `imu_at_rest.bin` (H6's capture: the stream reply and 497
+  packets) and `mcu_get_mode_reply.bin` are real; `imu_yaw_left_synth.bin` is **synthesized** from
+  the format (nobody wore the glasses): 1 s still, 0.5 s at 180 deg/s left, 0.3 s still.
+- Deviations: the plan's spec string has no IMU OUT endpoint, but the IMU interface takes commands
+  too, so `imu_out` was added (optional, HID SET_REPORT without it). `bad_checksum_dropped` covers
+  command replies (CRC-32) and unusable data packets: the `01 02` data packets carry no checksum the
+  crate knows of. The plan's file list did not name `usbfs.{c,h}`, `main.c` or `docs/usage.md`;
+  they changed for the SET_REPORT path, the dropped count and the user-visible docs.
+- Tests: `xreal_proto` (19) and `pose_xreal_usb` (22, fake interfaces, including
+  `calibrating_until_done`, `bad_checksum_dropped`, `read_error_goes_stale` and the display-mode
+  race). Desktop WSL2 (Gentoo, cmocka 2.0.2): the meson gate passes; the backend test also ran
+  clean under ThreadSanitizer.
+- Unverified on hardware: usbfs on Linux (the endpoints, whether interface 3 has an OUT endpoint,
+  SET_REPORT), the config read over usbfs, SET (never sent to the glasses), the calibration and
+  filter on the head, the signs (look left, up, tilt), and everything on Android (Task 11).
+- Owner steps, **not yet run**: on the laptop, stop XRLinuxDriver; `lsusb -v -d 3318:0432` for the
+  endpoints of interfaces 3 and 4; `./build/xrdome --pose
+  xreal-usb:dev=/dev/bus/usb/BBB/DDD,imu_in=..,mcu_in=..,mcu_out=..[,imu_out=..] --windowed
+  --timing-log h6b.csv pattern_sbs.mp4`; keep the glasses still 5 s, then look left, up, tilt (a
+  wrong sign is fixed in the defaults, not with a flag); note the drift over 5 minutes worn and
+  still, the pose rate from `pose_age_us`, and the dropped line at exit. Then Task 11 on Android.
+
 ## Android Task 12: per-file memory (issue #113, 2026-12-07)
 - Spec 5.7, plan Task 12. Core: `xrd_filestate_key_fd(fd, key, keylen)` hashes the same bytes as
   `xrd_filestate_key` (size, first and last 64 KiB, FNV-1a) with `pread`, so the descriptor's offset

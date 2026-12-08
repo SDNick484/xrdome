@@ -1675,6 +1675,9 @@ out:
     if (pose && strcmp(pose->name, "viture-usb") == 0)
         fprintf(stderr, "pose: %u bad viture-usb packets dropped\n",
                 (unsigned)xrd_pose_viture_dropped(pose));
+    if (pose && strcmp(pose->name, "xreal-usb") == 0)
+        fprintf(stderr, "pose: %u bad xreal-usb packets dropped\n",
+                (unsigned)xrd_pose_xreal_dropped(pose));
     video_stop(&app);         /* needs the GL context current */
     free(app.vdepth);
     xrd_timing_close(timing); /* prints the missed-vsync summary */

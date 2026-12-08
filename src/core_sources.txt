@@ -24,3 +24,5 @@ src/app/controls.c
 src/pose/usbfs.c
 src/pose/viture_proto.c
 src/pose/pose_viture_usb.c
+src/pose/xreal_proto.c
+src/pose/pose_xreal_usb.c

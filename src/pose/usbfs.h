@@ -34,6 +34,11 @@ void xrd_usbfs_release(int fd, int ifno);
  * while fd is open. 0, or -1 for a bad fd or endpoint. */
 int xrd_usbfs_io(int fd, uint8_t ep_in, uint8_t ep_out, xrd_usb_io *out);
 
+/* As xrd_usbfs_io, for a HID interface with no interrupt OUT endpoint:
+ * write sends each report as a HID SET_REPORT (Output, report id 0) control
+ * transfer to interface ifno (0 to 255), as hidraw and Windows HID do. */
+int xrd_usbfs_hid_io(int fd, uint8_t ep_in, int ifno, xrd_usb_io *out);
+
 #endif
 
 #endif

@@ -139,6 +139,49 @@ int xrd_usbfs_io(int fd, uint8_t ep_in, uint8_t ep_out, xrd_usb_io *out)
     return 0;
 }
 
+/* HID SET_REPORT: class request to an interface, host to device. */
+#define HID_REQTYPE_OUT 0x21
+#define HID_SET_REPORT 0x09
+#define HID_REPORT_OUTPUT 0x02
+
+/* ctx: fd << 16 | ep_in << 8 | ifno; the read side is usbfs_read's. */
+static int usbfs_hid_write(void *ctx, const uint8_t *buf, size_t len, int timeout_ms)
+{
+    int fd;
+    unsigned int ep_in, ifno;
+    unpack(ctx, &fd, &ep_in, &ifno);
+    uint8_t tmp[512];
+    if (len > sizeof tmp) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(tmp, buf, len);
+    struct usbdevfs_ctrltransfer ct;
+    memset(&ct, 0, sizeof ct);
+    ct.bRequestType = HID_REQTYPE_OUT;
+    ct.bRequest = HID_SET_REPORT;
+    ct.wValue = HID_REPORT_OUTPUT << 8; /* report id 0 */
+    ct.wIndex = (uint16_t)ifno;
+    ct.wLength = (uint16_t)len;
+    ct.timeout = timeout_ms > 0 ? (unsigned int)timeout_ms : 1u;
+    ct.data = tmp;
+    int n = ioctl(fd, USBDEVFS_CONTROL, &ct);
+    return n < 0 ? -1 : n;
+}
+
+int xrd_usbfs_hid_io(int fd, uint8_t ep_in, int ifno, xrd_usb_io *out)
+{
+    if (!out || fd < 0 || (uintptr_t)fd > (UINTPTR_MAX >> 16) || !(ep_in & 0x80u) || ifno < 0 ||
+        ifno > 0xFF) {
+        errno = EINVAL;
+        return -1;
+    }
+    out->ctx = (void *)(((uintptr_t)fd << 16) | ((uintptr_t)ep_in << 8) | (uintptr_t)ifno);
+    out->read = usbfs_read;
+    out->write = usbfs_hid_write;
+    return 0;
+}
+
 #else
 
 /* Not Linux: nothing here (ISO C wants a declaration in every file). */

@@ -35,6 +35,15 @@ The table of display-mode values (`0x31` 1920x1080 at 60 Hz, `0x32` 3840x1080 SB
 constants of VITURE's public protocol header. Only the values are used; no code is copied. The
 Pro XR returned `0x31`, `0x32` and `0x34` on 2026-12-07.
 
+The XREAL Air 2 Pro's USB protocol in `src/pose/xreal_proto.c` and the `xreal-usb` pose backend in
+`src/pose/pose_xreal_usb.c` are written from the protocol facts of `src/nreal_air.rs` and
+`src/util.rs` in Alex Badics's [ar-drivers-rs](https://github.com/badicsalex/ar-drivers-rs) (MIT;
+its notice is in `xreal_proto.c`), which credits thejackimonster's
+[nrealAirLinuxDriver](https://gitlab.com/TheJackiMonster/nrealAirLinuxDriver). No code of the crate
+is copied (it is Rust); the frames, CRC, commands, mode bytes, IMU layout and axes were
+reimplemented in C from it. The gyro calibration and the orientation filter are xrdome's own. No
+XREAL SDK and no XRLinuxDriver source is used. Not legal advice.
+
 ## The Android app
 
 The Android APK (`android/`, built by the `android` CI workflow) is GPL-3.0-or-later as a whole. It
