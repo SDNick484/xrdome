@@ -212,6 +212,22 @@ static const uint8_t k_real_mode_reply[] = {
     0xff, 0xfd, 0x77, 0x14, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa6, 0xfc,
     0x24, 0x02, 0x07, 0x00, 0x00, 0x00, 0x00, 0x32,
 };
+/* Frames from the SET run on the same glasses, 2026-12-07 (Windows HID): the
+ * reply to SET 0x31 (status 0, the byte echoed), the read after it (0x34:
+ * 1920x1080 at 120 Hz, not 0x31), and an unsolicited frame that came with it
+ * (id 0x0301, one data byte). */
+static const uint8_t k_real_set_1080_reply[] = {
+    0xff, 0xfd, 0xd3, 0x42, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x71, 0x39,
+    0x9e, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x31,
+};
+static const uint8_t k_real_mode_120_reply[] = {
+    0xff, 0xfd, 0xca, 0xb0, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x6c,
+    0x9e, 0x02, 0x07, 0x00, 0x00, 0x00, 0x00, 0x34,
+};
+static const uint8_t k_real_event_0301[] = {
+    0xff, 0xfd, 0x84, 0xf6, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x73, 0x71,
+    0x9e, 0x02, 0x01, 0x03, 0x00, 0x00, 0x08,
+};
 static const uint8_t k_real_imu[] = {
     0xff, 0xfc, 0x85, 0x5b, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa1, 0x3f,
     0x7e, 0x01, 0x08, 0x03, 0x00, 0x00, 0x3f, 0xc0, 0x65, 0x38, 0x42, 0xa6,
@@ -247,6 +263,50 @@ static void parse_real_mode_reply(void **state)
     assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
     assert_int_equal(m.data[0], 0);                         /* status */
     assert_int_equal(m.data[1], XRD_VITURE_MODE_SBS_3840); /* 3840x1080 SBS */
+}
+
+static void parse_real_set_reply(void **state)
+{
+    (void)state;
+    uint8_t buf[64] = {0};
+    memcpy(buf, k_real_set_1080_reply, sizeof k_real_set_1080_reply);
+    xrd_viture_msg m;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_int_equal(m.cmd_id, XRD_VITURE_CMD_SET_MODE);
+    assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_SET_MODE));
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    assert_int_equal(m.len, 2);
+    assert_int_equal(m.data[0], 0);                    /* status */
+    assert_int_equal(m.data[1], XRD_VITURE_MODE_1080); /* the byte echoed */
+}
+
+static void parse_real_mode_120_reply(void **state)
+{
+    (void)state;
+    uint8_t buf[64] = {0};
+    memcpy(buf, k_real_mode_120_reply, sizeof k_real_mode_120_reply);
+    xrd_viture_msg m;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    assert_int_equal(m.data[0], 0);
+    assert_int_equal(m.data[1], XRD_VITURE_MODE_1080_120);
+}
+
+static void parse_real_event(void **state)
+{
+    (void)state;
+    uint8_t buf[64] = {0};
+    memcpy(buf, k_real_event_0301, sizeof k_real_event_0301);
+    xrd_viture_msg m;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_int_equal(m.kind, XRD_VITURE_KIND_REPLY);
+    assert_int_equal(m.cmd_id, 0x0301);
+    assert_int_equal(m.len, 1);
+    assert_int_equal(m.data[0], 0x08);
+    /* Not a reply to any mode or IMU command: skipped while one waits. */
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_SET_MODE));
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_IMU));
 }
 
 static void parse_real_imu(void **state)
@@ -371,6 +431,9 @@ int main(void)
         cmocka_unit_test(parse_bad_header),
         cmocka_unit_test(parse_real_reply),
         cmocka_unit_test(parse_real_mode_reply),
+        cmocka_unit_test(parse_real_set_reply),
+        cmocka_unit_test(parse_real_mode_120_reply),
+        cmocka_unit_test(parse_real_event),
         cmocka_unit_test(parse_real_imu),
         cmocka_unit_test(parse_truncated),
         cmocka_unit_test(imu_big_endian),
