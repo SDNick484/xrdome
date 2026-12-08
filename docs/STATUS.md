@@ -1516,6 +1516,64 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   - Still open (owner, on Linux): the backend itself through usbfs, the signs (look left, up, tilt),
     and the pose rate there (about 60 Hz over HID here, 365 per second through XRLinuxDriver).
 
+## Android Task 9: VITURE SBS switch from the app (issue #110, 2026-12-07)
+- Spec 5.5, plan Task 9. Gate passed: the display-mode commands come from
+  `src/core/transports/viture.cpp` of 8796n/obs-nyan-real-3dof (MIT file; facts from a
+  disassembled VITURE Linux SDK 1.0.7), approved by the owner on 2026-12-07; credited in
+  `viture_proto.c`, `pose_viture_usb.c` and `docs/licence.md`, no code copied.
+- Protocol (`viture_proto.h`): `XRD_VITURE_CMD_GET_MODE` `0x07` (no data; the `FF FD` reply's data
+  is status then mode), `XRD_VITURE_CMD_SET_MODE` `0x08` (one byte), modes `XRD_VITURE_MODE_1080`
+  `0x31` and `XRD_VITURE_MODE_SBS_3840` `0x32`; `xrd_viture_is_reply(m, cmd_id)` (an FD or FE frame,
+  header id `cmd_id` or 0, with a status byte), now also used by the IMU-on wait. The read was
+  checked on the Pro XR on 2026-12-07 through Windows HID: the reply was `ff fd 77 14 0e 00 … 07 00
+  00 00 00 32` (status 0, SBS), test `parse_real_mode_reply`. The set was **not** sent to the
+  glasses.
+- Core API (`pose.h`): `xrd_pose_display_mode(s, &mode)` and `xrd_pose_set_display_mode(s, mode)`,
+  0 ok, -1 error (errno), 1 for a backend without the command (null, udp-opentrack), through two
+  optional members of `xrd_pose_source` (NULL = not supported; XREAL, Task 10, fills them too).
+  `XRD_DISPLAY_MODE_1080` and `XRD_DISPLAY_MODE_SBS_3840` are the Viture bytes.
+- Backend (`pose_viture_usb.c`): a mutex makes one MCU exchange at a time; `drain_mcu` (the reader,
+  every 100 ms) only `trylock`s and skips its turn while a command waits, so it can neither take a
+  mode reply nor block the IMU stream (tests `mode_reply_not_drained`,
+  `pose_flows_during_mode_command`). A read is tried twice (500 ms each). After a set, the display
+  re-clocks and the glasses may ignore reads (obs-nyan keeps the requested state for that reason):
+  a set with no reply counts as sent, and unanswered reads report the mode asked for until a read
+  is answered. A refused set (non-zero status) is an error; any mode other than `0x31`/`0x32` is
+  refused with nothing sent.
+- JNI and Kotlin: `NativeBridge.poseOpen(spec): Long`, `poseClose(p)`, `displayMode(p): Int` (the
+  mode, -1 error, -2 unsupported) and `setDisplayMode(p, mode): Int` (0, -1, 1). `play/DisplayMode.kt`
+  holds the values, `SWITCH_TIMEOUT_MS` (10 s), `SWITCH_FAILED` ("The glasses did not switch to
+  3D"), `needsSwitch(read)` and `restoreTo(read)`; `DisplayModeTest` checks the values against
+  `pose.h`.
+- Decision: the display-mode calls take a pose handle of their own (`poseOpen`), not the render
+  loop's handle, because the switch has to happen before the Presentation exists: the 3840x1080
+  display only appears after it. Task 8 should hand this same source to the render loop for head
+  tracking (one `viture-usb` source per descriptor; two would both read the IMU and both send IMU
+  on/off) instead of opening a second one from a spec.
+- Deviation: `PlayerActivity.kt` and `PlaybackState.kt` (Task 6, #107) are not on `main`, so they
+  are not created here. What Task 6 must wire:
+  - Get the USB descriptor (Task 8's `GlassesUsb`), `poseOpen("viture-usb:fd=N")` on a worker
+    thread, and `read = displayMode(p)`.
+  - If `DisplayMode.needsSwitch(read)`: state `SwitchingToSbs`, `setDisplayMode(p, SBS_3840)`, then
+    wait for `DisplayPicker` to find the 3840x1080 mode, at most `SWITCH_TIMEOUT_MS` (10 s); on
+    timeout show `SWITCH_FAILED`, "The glasses did not switch to 3D", and do not open the
+    Presentation. Then open the Presentation as now.
+  - On `Stopped` (Stop, Home, a call, the screen locking): dismiss the Presentation, then
+    `DisplayMode.restoreTo(read)?.let { setDisplayMode(p, it) }`, then `poseClose(p)`, and only
+    then release the USB device. Not when the glasses were unplugged (they come back in 1080p).
+  - Tests `PlaybackStateTest.restoresModeOnStop` and `switchTimeout` (the plan's names) on the
+    state machine.
+- Tests: `viture_proto` adds `get_mode_frame`, `set_mode_frame` (bytes and CRC computed
+  independently), `is_reply_matches`, `parse_real_mode_reply`; `pose_viture_usb` adds 12 with the
+  fake endpoints (read, the real reply, switch and back, no replies after a switch, one retry,
+  timeout, refused, bad modes, not open, the drain race, the pose during a command, other
+  backends). Desktop WSL2 (Gentoo, cmocka 2.0.2): the meson gate passes. The JNI and Kotlin build,
+  lint and unit tests are proven by the `android` workflow only (no JDK or Android SDK here).
+- Owner steps, not yet run (after Task 6 and Task 8 land): on the Pixel 9 Pro XL with the glasses
+  in 2D, press play: they switch to 3D and the film plays; press Stop: they return to 2D. With the
+  glasses already in 3D: no switch, and they stay in 3D after Stop. Then H7 (audio route) and H8
+  (a full film, the spec 1 success test). The first set sent to real glasses is part of that run.
+
 ## Android Task 12: per-file memory (issue #113, 2026-12-07)
 - Spec 5.7, plan Task 12. Core: `xrd_filestate_key_fd(fd, key, keylen)` hashes the same bytes as
   `xrd_filestate_key` (size, first and last 64 KiB, FNV-1a) with `pread`, so the descriptor's offset

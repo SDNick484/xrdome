@@ -3,9 +3,10 @@
 
 /* The VITURE Pro XR's USB protocol ("Gen1"), framing and IMU packets, as
  * mgschwan/viture_virtual_display's viture_connection.c has it (MIT; that
- * file says it was taken from a decompiled VITURE SDK). See viture_proto.c
- * for the notice and docs/licence.md for the provenance. Pure functions: no
- * I/O here. */
+ * file says it was taken from a decompiled VITURE SDK), and the display-mode
+ * commands as 8796n/obs-nyan-real-3dof documents them (MIT). See
+ * viture_proto.c for the notice and credit and docs/licence.md for the
+ * provenance. Pure functions: no I/O here. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -15,6 +16,14 @@
 
 /* Command: IMU stream on (data [1]) or off ([0]), on the MCU interface. */
 #define XRD_VITURE_CMD_IMU 0x15
+/* Commands: read the display mode (no data; the reply's data is the status,
+ * then the mode) and set it (data [mode]). From obs-nyan-real-3dof. */
+#define XRD_VITURE_CMD_GET_MODE 0x07
+#define XRD_VITURE_CMD_SET_MODE 0x08
+/* Display modes, ASCII digits: '1' 1920x1080 (2D), '2' 3840x1080 side by
+ * side (3D). */
+#define XRD_VITURE_MODE_1080 0x31
+#define XRD_VITURE_MODE_SBS_3840 0x32
 /* Interfaces and endpoints of the glasses (35ca:101d, 64-byte reports). */
 #define XRD_VITURE_IF_IMU 0
 #define XRD_VITURE_IF_MCU 1
@@ -53,6 +62,12 @@ typedef struct {
  * buffer shorter than the header (18 bytes), a length field below 12 or
  * reaching past the buffer, or a CRC mismatch. */
 bool xrd_viture_parse(const uint8_t *buf, size_t len, xrd_viture_msg *out);
+
+/* true when m answers the command cmd_id: an FD (the Pro XR's) or FE frame
+ * whose header id is cmd_id or 0 (mgschwan's code takes 0; the decompiled code
+ * compares it with the request's id), with at least one data byte, the status
+ * (0 = success). The value, if any, follows in data[1]. */
+bool xrd_viture_is_reply(const xrd_viture_msg *m, uint16_t cmd_id);
 
 /* Roll, pitch and yaw in degrees from an IMU message: big-endian floats at
  * data 0, 4 and 8. false if m->len < 12. */

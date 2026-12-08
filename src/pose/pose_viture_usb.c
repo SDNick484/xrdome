@@ -6,13 +6,19 @@
  * here), each with optional yaw, pitch, roll (1 or -1). Open sends IMU on to
  * the MCU interface and waits up to 1 s for its reply; a reader thread then
  * keeps the newest pose from the IMU interface. latest() never blocks.
+ * display_mode and set_display_mode read and switch the glasses between
+ * 1920x1080 and 3840x1080 SBS on the same MCU interface.
  *
  * The protocol (pose/viture_proto.c) and the open/close sequence are ported
  * from viture_connection.c of mgschwan/viture_virtual_display,
  * https://github.com/mgschwan/viture_virtual_display (commit 6d50d39), which
  * says it reimplements the protocol from a decompiled VITURE SDK. See
  * docs/licence.md for the provenance, and for option B, which replaces this
- * code if VITURE asks. Nothing else in xrdome depends on this file.
+ * code if VITURE asks. Nothing else in xrdome depends on this file. The
+ * display-mode commands, and tolerating a read the glasses ignore right after
+ * a switch, follow the protocol facts of src/core/transports/viture.cpp in
+ * 8796n/obs-nyan-real-3dof, https://github.com/8796n/obs-nyan-real-3dof
+ * (MIT), implemented here without its code (see viture_proto.c).
  *
  * The protocol reading this file is ported from is under the MIT licence:
  *
@@ -69,6 +75,9 @@
 #define ERROR_BACKOFF_NS 20000000ull   /* after a failed IMU read */
 #define MCU_DRAIN_EVERY_NS 100000000ull
 #define MCU_DRAIN_MS 1
+#define MODE_GET_WAIT_MS 500  /* one display-mode read */
+#define MODE_GET_TRIES 2
+#define MODE_SET_WAIT_MS 1000 /* a switch's reply, not required */
 
 /* Latest pose through a seqlock, single writer (the reader thread); the same
  * scheme as pose_udp_opentrack.c, kept separate so this backend stays in its
@@ -94,8 +103,19 @@ typedef struct {
     float sign[3];        /* yaw, pitch, roll multipliers */
     seqlock_pose pub;
     atomic_uint_least32_t dropped;
+    /* One MCU exchange at a time: a command and its reply against the
+     * reader's drain_mcu (which skips its turn while a command holds it) and
+     * against another command. Initialized by open, destroyed by close or a
+     * failed open. */
+    pthread_mutex_t mcu_mu;
+    bool mcu_mu_ready;
+    int requested_mode;   /* last mode set and not yet read back; -1 none (mcu_mu) */
     char errmsg[200];
 } viture_backend;
+
+_Static_assert(XRD_DISPLAY_MODE_1080 == XRD_VITURE_MODE_1080, "pose.h mode = protocol byte");
+_Static_assert(XRD_DISPLAY_MODE_SBS_3840 == XRD_VITURE_MODE_SBS_3840,
+               "pose.h mode = protocol byte");
 
 static uint32_t f2u(float f)
 {
@@ -147,20 +167,22 @@ static int viture_latest(xrd_pose_source *src, xrd_pose *out)
     }
 }
 
-/* Sends cmd_id with one data byte on the MCU pair and waits up to wait_ms
- * for its reply: an FD frame (what the Pro XR sends: FF FD, cmd_id, data
- * status 0 then the value, seen on the glasses 2026-12-07) or an FE one, whose
- * header id is 0 or cmd_id (mgschwan's code takes 0, and notes the decompiled
- * code compares it with the request's id), with at least one data byte, the
- * status. Other frames on the way (events)
- * are skipped. 0 with *status set, -1 on a write or read error (errno), 1 if
- * no reply came in time. */
-static int mcu_command(viture_backend *b, uint16_t cmd_id, uint8_t byte, int wait_ms,
-                       uint8_t *status)
+/* Sends cmd_id with len data bytes on the MCU pair and waits up to wait_ms
+ * for its reply (xrd_viture_is_reply): an FD frame (what the Pro XR sends: FF
+ * FD, cmd_id, data status 0 then the value, seen on the glasses 2026-12-07)
+ * or an FE one with header id 0 or cmd_id. Other frames on the way (events,
+ * late replies to other commands) are skipped. 0 with *status set and *value
+ * the data byte after it (-1 if the reply has none), -1 on a write or read
+ * error (errno), 1 if no reply came in time. The caller holds mcu_mu, or the
+ * reader thread is not running. */
+static int mcu_command(viture_backend *b, uint16_t cmd_id, const uint8_t *data, uint16_t len,
+                       int wait_ms, uint8_t *status, int *value)
 {
     uint8_t frame[XRD_VITURE_REPORT];
-    if (xrd_viture_cmd(cmd_id, &byte, 1, frame) != sizeof frame || !b->mcu.write)
+    if (xrd_viture_cmd(cmd_id, data, len, frame) != sizeof frame || !b->mcu.write) {
+        errno = EINVAL;
         return -1;
+    }
     if (b->mcu.write(b->mcu.ctx, frame, sizeof frame, WRITE_TIMEOUT_MS) != (int)sizeof frame)
         return -1;
     if (!b->mcu.read)
@@ -182,9 +204,10 @@ static int mcu_command(viture_backend *b, uint16_t cmd_id, uint8_t byte, int wai
             atomic_fetch_add(&b->dropped, 1);
             continue;
         }
-        bool reply = m.kind == XRD_VITURE_KIND_REPLY || m.kind == XRD_VITURE_KIND_MCU;
-        if (reply && (m.cmd_id == 0 || m.cmd_id == cmd_id) && m.len >= 1) {
+        if (xrd_viture_is_reply(&m, cmd_id)) {
             *status = m.data[0];
+            if (value)
+                *value = m.len >= 2 ? m.data[1] : -1;
             return 0;
         }
     }
@@ -209,8 +232,31 @@ static void drain_mcu(viture_backend *b)
 {
     if (!b->mcu.read)
         return;
+    /* A command waiting for its reply holds the lock: reading now could take
+     * that reply, so skip this turn (the reader never blocks on a command). */
+    if (pthread_mutex_trylock(&b->mcu_mu) != 0)
+        return;
     uint8_t buf[XRD_VITURE_REPORT];
     (void)b->mcu.read(b->mcu.ctx, buf, sizeof buf, MCU_DRAIN_MS);
+    pthread_mutex_unlock(&b->mcu_mu);
+}
+
+/* IMU on or off, its reply waited for up to wait_ms. */
+static int imu_command(viture_backend *b, uint8_t on, int wait_ms, uint8_t *status)
+{
+    pthread_mutex_lock(&b->mcu_mu);
+    int rc = mcu_command(b, XRD_VITURE_CMD_IMU, &on, 1, wait_ms, status, NULL);
+    int saved = errno;
+    pthread_mutex_unlock(&b->mcu_mu);
+    errno = saved;
+    return rc;
+}
+
+static void mcu_lock_fini(viture_backend *b)
+{
+    if (b->mcu_mu_ready)
+        pthread_mutex_destroy(&b->mcu_mu);
+    b->mcu_mu_ready = false;
 }
 
 static void *reader_thread(void *arg)
@@ -384,6 +430,7 @@ static int viture_open(xrd_pose_source *src, const char *args)
     viture_backend *b = (viture_backend *)src;
     b->errmsg[0] = '\0';
     atomic_store(&b->stop, false);
+    b->requested_mode = -1;
 
 #ifndef __linux__
     if (!b->injected) {
@@ -413,8 +460,18 @@ static int viture_open(xrd_pose_source *src, const char *args)
         goto fail;
     }
 
+    if (!b->mcu_mu_ready) {
+        int mrc = pthread_mutex_init(&b->mcu_mu, NULL);
+        if (mrc != 0) {
+            snprintf(b->errmsg, sizeof b->errmsg, NAME ": pthread_mutex_init failed: %s",
+                     strerror(mrc));
+            goto fail;
+        }
+        b->mcu_mu_ready = true;
+    }
+
     uint8_t status = 0xFF;
-    int rc = mcu_command(b, XRD_VITURE_CMD_IMU, 1, IMU_ON_WAIT_MS, &status);
+    int rc = imu_command(b, 1, IMU_ON_WAIT_MS, &status);
     if (rc < 0) {
         snprintf(b->errmsg, sizeof b->errmsg,
                  NAME ": the glasses did not start the IMU (USB transfer failed: %s)",
@@ -437,7 +494,7 @@ static int viture_open(xrd_pose_source *src, const char *args)
         snprintf(b->errmsg, sizeof b->errmsg, NAME ": pthread_create failed: %s",
                  strerror(prc));
         uint8_t ignored;
-        (void)mcu_command(b, XRD_VITURE_CMD_IMU, 0, IMU_OFF_WAIT_MS, &ignored);
+        (void)imu_command(b, 0, IMU_OFF_WAIT_MS, &ignored);
         goto fail;
     }
     b->thread_started = true;
@@ -445,6 +502,7 @@ static int viture_open(xrd_pose_source *src, const char *args)
 
 fail:
     release_transport(b);
+    mcu_lock_fini(b);
     return -1;
 }
 
@@ -460,9 +518,73 @@ static void viture_close(xrd_pose_source *src)
         pthread_join(b->thread, NULL);
         b->thread_started = false;
         uint8_t ignored;
-        (void)mcu_command(b, XRD_VITURE_CMD_IMU, 0, IMU_OFF_WAIT_MS, &ignored);
+        (void)imu_command(b, 0, IMU_OFF_WAIT_MS, &ignored);
     }
     release_transport(b);
+    mcu_lock_fini(b);
+}
+
+/* Reads the mode (command 0x07). The glasses may ignore a read right after a
+ * switch while their display re-clocks (obs-nyan-real-3dof keeps the
+ * requested state for that reason), so a read is tried twice, and if neither
+ * is answered the mode last set is reported until a read answers. */
+static int viture_display_mode(xrd_pose_source *src, int *mode)
+{
+    viture_backend *b = (viture_backend *)src;
+    if (!b->thread_started) {
+        errno = EBADF;
+        return -1;
+    }
+    pthread_mutex_lock(&b->mcu_mu);
+    uint8_t status = 0xFF;
+    int value = -1, rc = 1;
+    for (int i = 0; i < MODE_GET_TRIES && rc > 0; i++)
+        rc = mcu_command(b, XRD_VITURE_CMD_GET_MODE, NULL, 0, MODE_GET_WAIT_MS, &status, &value);
+    int out = -1, err = errno;
+    if (rc == 0 && status == 0 && value >= 0) {
+        *mode = value;
+        b->requested_mode = -1; /* read back: the glasses' word from now on */
+        out = 0;
+    } else if (rc > 0 && b->requested_mode >= 0) {
+        *mode = b->requested_mode;
+        out = 0;
+    } else if (rc > 0) {
+        err = ETIMEDOUT;
+    } else if (rc == 0) {
+        err = EIO; /* an error status, or no mode in the reply */
+    }
+    pthread_mutex_unlock(&b->mcu_mu);
+    errno = err;
+    return out;
+}
+
+/* Sets the mode (command 0x08, the mode byte). A refused switch (an error
+ * status) is an error; no reply at all is not, since the display re-clocks. */
+static int viture_set_display_mode(xrd_pose_source *src, int mode)
+{
+    viture_backend *b = (viture_backend *)src;
+    if (mode != XRD_VITURE_MODE_1080 && mode != XRD_VITURE_MODE_SBS_3840) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!b->thread_started) {
+        errno = EBADF;
+        return -1;
+    }
+    pthread_mutex_lock(&b->mcu_mu);
+    const uint8_t byte = (uint8_t)mode;
+    uint8_t status = 0xFF;
+    int rc = mcu_command(b, XRD_VITURE_CMD_SET_MODE, &byte, 1, MODE_SET_WAIT_MS, &status, NULL);
+    int out = -1, err = errno;
+    if (rc == 0 && status != 0) {
+        err = EIO;
+    } else if (rc >= 0) {
+        b->requested_mode = mode;
+        out = 0;
+    }
+    pthread_mutex_unlock(&b->mcu_mu);
+    errno = err;
+    return out;
 }
 
 static viture_backend *alloc_backend(void)
@@ -474,7 +596,10 @@ static viture_backend *alloc_backend(void)
     b->base.open = viture_open;
     b->base.latest = viture_latest;
     b->base.close = viture_close;
+    b->base.display_mode = viture_display_mode;
+    b->base.set_display_mode = viture_set_display_mode;
     b->fd = -1;
+    b->requested_mode = -1;
     b->sign[0] = b->sign[1] = b->sign[2] = 1.0f;
     return b;
 }

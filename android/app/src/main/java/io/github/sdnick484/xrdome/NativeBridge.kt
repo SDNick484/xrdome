@@ -1,6 +1,7 @@
 package io.github.sdnick484.xrdome
 
 import android.view.Surface
+import io.github.sdnick484.xrdome.play.DisplayMode
 
 /** The JNI surface of libxrdome_jni.so. Later tasks add functions here. */
 object NativeBridge {
@@ -67,6 +68,36 @@ object NativeBridge {
     /** Releases the context, the surface and everything [create] made. 0 is accepted. */
     external fun destroy(h: Long)
 
-    /** The reason the last [create] or [draw] on this thread failed. */
+    /** The reason the last [create], [draw] or [poseOpen] on this thread failed. */
     external fun lastError(): String
+
+    // The glasses' USB control channel (plan Task 9): a pose source of its own, opened before
+    // the Presentation, because switching the display mode is what makes the glasses' 3840x1080
+    // display appear. Every call below blocks on USB (up to about 1 s each): call them on a
+    // worker thread, never the main or the render thread, and not concurrently with [poseClose].
+    // See play/DisplayMode.kt for the values and the flow.
+
+    /**
+     * Opens the pose source [spec] ("viture-usb:fd=N" with the UsbManager descriptor, interfaces
+     * 0 and 1 claimed). Returns the handle, or 0 with the reason in [lastError].
+     */
+    external fun poseOpen(spec: String): Long
+
+    /** Stops the source (IMU off). The descriptor stays the caller's to close. 0 is accepted. */
+    external fun poseClose(p: Long)
+
+    /**
+     * The glasses' display mode ([DisplayMode.MODE_1080], [DisplayMode.SBS_3840]), or
+     * [DisplayMode.ERROR], or [DisplayMode.UNSUPPORTED] for a source without a display-mode
+     * command. Right after [setDisplayMode] the glasses may not answer; the mode asked for is
+     * returned then.
+     */
+    external fun displayMode(p: Long): Int
+
+    /**
+     * Switches the glasses to [mode] ([DisplayMode.MODE_1080] or [DisplayMode.SBS_3840]). 0 when
+     * sent (whether it took shows as the new display mode appearing), -1 on an error, 1 when the
+     * source has no display-mode command.
+     */
+    external fun setDisplayMode(p: Long, mode: Int): Int
 }

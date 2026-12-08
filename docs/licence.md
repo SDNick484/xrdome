@@ -19,6 +19,15 @@ section 4.1): a separate MIT companion app holding VITURE's own Android SDK and 
 xrdome as OpenTrack UDP. The Viture code is kept in its own files, which nothing else depends on, so
 that switch is cheap. Not legal advice.
 
+The Pro XR's display-mode commands in the same two files (read the mode, `0x07`; set it, `0x08`,
+with `0x31` for 1920x1080 and `0x32` for 3840x1080 side by side) are not in mgschwan's file. They
+are taken as protocol facts from `src/core/transports/viture.cpp` of
+[obs-nyan-real-3dof](https://github.com/8796n/obs-nyan-real-3dof) by 8796n (that file MIT, per its
+SPDX header; the repository GPL-2.0); its author says they come from **disassembling VITURE's
+Linux SDK 1.0.7**, with no SDK code used. xrdome copies no code from that file; the commands are
+written from the facts, and both files credit it. The provenance is the same kind as mgschwan's,
+the project accepted it on 2026-12-07 (issue #110), and option B above covers it too.
+
 ## The Android app
 
 The Android APK (`android/`, built by the `android` CI workflow) is GPL-3.0-or-later as a whole. It
