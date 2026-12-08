@@ -28,6 +28,13 @@ Linux SDK 1.0.7**, with no SDK code used. xrdome copies no code from that file; 
 written from the facts, and both files credit it. The provenance is the same kind as mgschwan's,
 the project accepted it on 2026-12-07 (issue #110), and option B above covers it too.
 
+The table of display-mode values (`0x31` 1920x1080 at 60 Hz, `0x32` 3840x1080 SBS at 60 Hz, `0x33`
+1920x1080 at 90 Hz, `0x34` 1920x1080 at 120 Hz, `0x35` 3840x1080 SBS at 90 Hz) in
+`src/pose/viture_proto.h` and `src/pose/pose.h` comes from `PROTOCOL.md` of
+[viture-v2](https://github.com/elasticjava/viture-v2) by elasticjava (MIT), which documents the
+constants of VITURE's public protocol header. Only the values are used; no code is copied. The
+Pro XR returned `0x31`, `0x32` and `0x34` on 2026-12-07.
+
 ## The Android app
 
 The Android APK (`android/`, built by the `android` CI workflow) is GPL-3.0-or-later as a whole. It

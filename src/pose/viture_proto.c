@@ -37,8 +37,10 @@
  * facts from src/core/transports/viture.cpp of 8796n/obs-nyan-real-3dof,
  * https://github.com/8796n/obs-nyan-real-3dof (that file MIT, the repository
  * GPL-2.0), whose author says they come from disassembling VITURE's Linux SDK
- * 1.0.7 with no SDK code used. No code of that file is copied here. See
- * docs/licence.md.
+ * 1.0.7 with no SDK code used. No code of that file is copied here. The
+ * table of mode values (0x31 to 0x35, viture_proto.h) is from PROTOCOL.md of
+ * elasticjava/viture-v2, https://github.com/elasticjava/viture-v2 (MIT),
+ * values only. See docs/licence.md.
  */
 
 #include "pose/viture_proto.h"
