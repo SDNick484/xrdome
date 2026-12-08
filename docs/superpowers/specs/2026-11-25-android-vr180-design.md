@@ -226,7 +226,8 @@ file picker (SAF) -> Media3 ExoPlayer -> MediaCodec -> SurfaceTexture (OES textu
   - Command frame: `FF FE`, CRC-16 (2 bytes), length (2 bytes, = 12 + data length), 8 zero bytes, command id
     (2 bytes) at offset `0x0E`, 2 zero bytes, data from offset `0x12`; little-endian. CRC-16-CCITT, polynomial
     `0x1021`, initial value 0, over the length field and the `length` bytes after it. Always sent as 64 bytes.
-  - Reply: the same frame; status in the first data byte (0 = success). mgschwan's code treats a header command
+  - Reply: the same frame, but the Pro XR sends it as `FF FD` (seen on the glasses 2026-12-07; `FF FE` is
+    still accepted); status in the first data byte (0 = success), then the value. mgschwan's code treats a header command
     id of 0 as "reply to the pending command" and notes the decompiled code compares it with the request's id
     instead; accept either.
   - IMU on/off: command `0x15`, one data byte, 1 on / 0 off.

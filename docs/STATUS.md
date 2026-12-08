@@ -1500,6 +1500,21 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   `rc-service --user xr-driver start`. A wrong sign: fix the default in `pose_viture_usb.c`
   (`map_angles`), not with a flag. If the IMU does not start, stop: Tasks 8 and 9 wait and option B
   comes back to the owner.
+- H5b protocol half (2026-12-07, Windows 11 desktop, Viture Pro XR 35ca:101d, through Windows HID,
+  not usbfs: usbipd-win could not attach the glasses to WSL2 in mirrored networking mode). Found:
+  - The command framing and CRC are right: IMU on and IMU off (`0x15`, data 1 and 0, CRC-16/XMODEM
+    init 0, little-endian) were both obeyed, and the CRC of every frame read back matched ours.
+  - The reply is **`FF FD`**, not `FF FE`: `ff fd 98 cc 0e 00 … 15 00 00 00 00 01` (length 14, id
+    `0x15`, data status 0 then the value). The parser accepted only FE and FC, so on the glasses
+    `viture-usb` would have dropped the reply and failed with "the glasses did not start the IMU (no
+    reply within 1 s)". Fixed: `XRD_VITURE_KIND_REPLY` (0xFD) is parsed and taken as a reply; tests
+    `parse_real_reply`, `parse_real_imu` and `open_accepts_real_fd_reply` use the captured frames.
+  - IMU packets (`FF FC`, length 48, id `0x0308`) come at about 60 Hz over HID, and were already
+    streaming before any command; after IMU off none came. The glasses' IMU was left on.
+  - Not worn, at rest: roll 1.5, pitch 83.4, yaw 41.8 degrees. Pitch near 83 at rest is not
+    explained (the angle order or the reference frame); the sign check on the head settles it.
+  - Still open (owner, on Linux): the backend itself through usbfs, the signs (look left, up, tilt),
+    and the pose rate there (about 60 Hz over HID here, 365 per second through XRLinuxDriver).
 
 ## Android Task 12: per-file memory (issue #113, 2026-12-07)
 - Spec 5.7, plan Task 12. Core: `xrd_filestate_key_fd(fd, key, keylen)` hashes the same bytes as

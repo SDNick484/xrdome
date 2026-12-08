@@ -37,6 +37,7 @@ typedef struct {
     bool auto_reply;
     uint16_t reply_id;
     uint8_t reply_status;
+    const uint8_t *reply_frame; /* when set, the auto reply is these 64 bytes */
 } fake_ep;
 
 static void fake_init(fake_ep *f)
@@ -105,7 +106,10 @@ static int fake_write(void *ctx, const uint8_t *buf, size_t len, int timeout_ms)
         memcpy(f->writes[f->nwrites++], buf, len);
     if (f->auto_reply) {
         uint8_t reply[64];
-        xrd_viture_cmd(f->reply_id, &f->reply_status, 1, reply);
+        if (f->reply_frame)
+            memcpy(reply, f->reply_frame, 64);
+        else
+            xrd_viture_cmd(f->reply_id, &f->reply_status, 1, reply);
         push_locked(f, reply, 64);
     }
     pthread_mutex_unlock(&f->mu);
@@ -236,6 +240,20 @@ static void open_accepts_reply_with_cmd_id(void **state)
 {
     fakes *f = *state;
     f->mcu.reply_id = XRD_VITURE_CMD_IMU; /* the decompiled SDK's reading */
+    xrd_pose_source *s = open_src(f, "");
+    xrd_pose_source_destroy(s);
+}
+
+/* The IMU-on reply a VITURE Pro XR sent on 2026-12-07: FF FD, id 0x15, data
+ * status 0 and 1. The parser used to drop FD frames and open timed out. */
+static void open_accepts_real_fd_reply(void **state)
+{
+    fakes *f = *state;
+    static const uint8_t real[64] = {
+        0xff, 0xfd, 0x98, 0xcc, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x92, 0x3f,
+        0x7e, 0x01, 0x15, 0x00, 0x00, 0x00, 0x00, 0x01,
+    };
+    f->mcu.reply_frame = real;
     xrd_pose_source *s = open_src(f, "");
     xrd_pose_source_destroy(s);
 }
@@ -429,6 +447,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(open_sends_imu_on, setup, teardown),
         cmocka_unit_test_setup_teardown(open_accepts_reply_with_cmd_id, setup, teardown),
+        cmocka_unit_test_setup_teardown(open_accepts_real_fd_reply, setup, teardown),
         cmocka_unit_test_setup_teardown(open_fails_without_reply, setup, teardown),
         cmocka_unit_test_setup_teardown(open_fails_on_error_status, setup, teardown),
         cmocka_unit_test_setup_teardown(open_skips_events_and_other_replies, setup, teardown),

@@ -148,9 +148,11 @@ static int viture_latest(xrd_pose_source *src, xrd_pose *out)
 }
 
 /* Sends cmd_id with one data byte on the MCU pair and waits up to wait_ms
- * for its reply: a FE frame whose header id is 0 or cmd_id (mgschwan's code
- * takes 0, and notes the decompiled code compares it with the request's id)
- * with at least one data byte, the status. Other frames on the way (events)
+ * for its reply: an FD frame (what the Pro XR sends: FF FD, cmd_id, data
+ * status 0 then the value, seen on the glasses 2026-12-07) or an FE one, whose
+ * header id is 0 or cmd_id (mgschwan's code takes 0, and notes the decompiled
+ * code compares it with the request's id), with at least one data byte, the
+ * status. Other frames on the way (events)
  * are skipped. 0 with *status set, -1 on a write or read error (errno), 1 if
  * no reply came in time. */
 static int mcu_command(viture_backend *b, uint16_t cmd_id, uint8_t byte, int wait_ms,
@@ -180,7 +182,8 @@ static int mcu_command(viture_backend *b, uint16_t cmd_id, uint8_t byte, int wai
             atomic_fetch_add(&b->dropped, 1);
             continue;
         }
-        if (m.kind == XRD_VITURE_KIND_MCU && (m.cmd_id == 0 || m.cmd_id == cmd_id) && m.len >= 1) {
+        bool reply = m.kind == XRD_VITURE_KIND_REPLY || m.kind == XRD_VITURE_KIND_MCU;
+        if (reply && (m.cmd_id == 0 || m.cmd_id == cmd_id) && m.len >= 1) {
             *status = m.data[0];
             return 0;
         }
