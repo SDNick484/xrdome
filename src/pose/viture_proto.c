@@ -1,4 +1,4 @@
-/* The VITURE Pro XR's USB protocol: framing, CRC and IMU packets.
+/* The VITURE Pro XR's USB protocol: framing, CRC, IMU packets and replies.
  *
  * Ported from viture_connection.c (and makeFloat in v4l2_gl.c) of
  * mgschwan/viture_virtual_display, https://github.com/mgschwan/viture_virtual_display
@@ -31,6 +31,14 @@
  * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
+ *
+ * The display-mode commands (XRD_VITURE_CMD_GET_MODE 0x07, _SET_MODE 0x08,
+ * modes 0x31 and 0x32, and the reply's status-then-value layout) are taken as
+ * facts from src/core/transports/viture.cpp of 8796n/obs-nyan-real-3dof,
+ * https://github.com/8796n/obs-nyan-real-3dof (that file MIT, the repository
+ * GPL-2.0), whose author says they come from disassembling VITURE's Linux SDK
+ * 1.0.7 with no SDK code used. No code of that file is copied here. See
+ * docs/licence.md.
  */
 
 #include "pose/viture_proto.h"
@@ -121,6 +129,15 @@ bool xrd_viture_parse(const uint8_t *buf, size_t len, xrd_viture_msg *out)
         out->data = buf + OFF_DATA;
     }
     return true;
+}
+
+bool xrd_viture_is_reply(const xrd_viture_msg *m, uint16_t cmd_id)
+{
+    if (!m || !m->data || m->len < 1)
+        return false;
+    if (m->kind != XRD_VITURE_KIND_REPLY && m->kind != XRD_VITURE_KIND_MCU)
+        return false;
+    return m->cmd_id == 0 || m->cmd_id == cmd_id;
 }
 
 bool xrd_viture_imu_ypr(const xrd_viture_msg *m, float *roll, float *pitch, float *yaw)

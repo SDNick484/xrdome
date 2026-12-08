@@ -70,6 +70,72 @@ static void cmd_too_long(void **state)
     assert_int_equal(out[4], 12);
 }
 
+/* Display mode: read (0x07, no data) and set (0x08, the mode byte), whole
+ * frames with their CRC, as computed independently of xrd_viture_crc. */
+static void get_mode_frame(void **state)
+{
+    (void)state;
+    static const uint8_t want[0x12] = {
+        0xff, 0xfe, 0xe3, 0x47, 0x0c, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+    };
+    uint8_t out[64];
+    memset(out, 0xAA, sizeof out);
+    assert_int_equal(xrd_viture_cmd(XRD_VITURE_CMD_GET_MODE, NULL, 0, out), 64);
+    assert_memory_equal(out, want, sizeof want);
+    for (int i = 0x12; i < 64; i++)
+        assert_int_equal(out[i], 0);
+}
+
+static void set_mode_frame(void **state)
+{
+    (void)state;
+    static const uint8_t want_sbs[0x13] = {
+        0xff, 0xfe, 0x37, 0x06, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x32,
+    };
+    static const uint8_t want_1080[0x13] = {
+        0xff, 0xfe, 0x54, 0x36, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x31,
+    };
+    uint8_t out[64];
+    const uint8_t sbs = XRD_VITURE_MODE_SBS_3840, flat = XRD_VITURE_MODE_1080;
+    memset(out, 0xAA, sizeof out);
+    assert_int_equal(xrd_viture_cmd(XRD_VITURE_CMD_SET_MODE, &sbs, 1, out), 64);
+    assert_memory_equal(out, want_sbs, sizeof want_sbs);
+    for (int i = 0x13; i < 64; i++)
+        assert_int_equal(out[i], 0);
+    assert_int_equal(xrd_viture_cmd(XRD_VITURE_CMD_SET_MODE, &flat, 1, out), 64);
+    assert_memory_equal(out, want_1080, sizeof want_1080);
+}
+
+static void is_reply_matches(void **state)
+{
+    (void)state;
+    uint8_t buf[64];
+    const uint8_t d[2] = {0, XRD_VITURE_MODE_1080};
+    xrd_viture_msg m;
+    xrd_viture_cmd(XRD_VITURE_CMD_GET_MODE, d, 2, buf);
+    buf[1] = XRD_VITURE_KIND_REPLY;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_SET_MODE)); /* another command's */
+    buf[1] = XRD_VITURE_KIND_MCU;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    buf[1] = XRD_VITURE_KIND_IMU;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+
+    xrd_viture_cmd(0, d, 1, buf); /* header id 0: the reply to whatever is pending */
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_SET_MODE));
+    xrd_viture_cmd(XRD_VITURE_CMD_GET_MODE, NULL, 0, buf); /* no status byte */
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_false(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    assert_false(xrd_viture_is_reply(NULL, XRD_VITURE_CMD_GET_MODE));
+}
+
 static void parse_roundtrip(void **state)
 {
     (void)state;
@@ -140,6 +206,12 @@ static const uint8_t k_real_imu_on_reply[] = {
     0xff, 0xfd, 0x98, 0xcc, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x92, 0x3f,
     0x7e, 0x01, 0x15, 0x00, 0x00, 0x00, 0x00, 0x01,
 };
+/* The reply to the display-mode read (0x07): status 0, mode 0x32 (the
+ * glasses were in SBS). */
+static const uint8_t k_real_mode_reply[] = {
+    0xff, 0xfd, 0x77, 0x14, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa6, 0xfc,
+    0x24, 0x02, 0x07, 0x00, 0x00, 0x00, 0x00, 0x32,
+};
 static const uint8_t k_real_imu[] = {
     0xff, 0xfc, 0x85, 0x5b, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa1, 0x3f,
     0x7e, 0x01, 0x08, 0x03, 0x00, 0x00, 0x3f, 0xc0, 0x65, 0x38, 0x42, 0xa6,
@@ -160,6 +232,21 @@ static void parse_real_reply(void **state)
     assert_int_equal(m.len, 2);
     assert_int_equal(m.data[0], 0); /* status */
     assert_int_equal(m.data[1], 1); /* IMU on */
+}
+
+static void parse_real_mode_reply(void **state)
+{
+    (void)state;
+    uint8_t buf[64] = {0};
+    memcpy(buf, k_real_mode_reply, sizeof k_real_mode_reply);
+    xrd_viture_msg m;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_int_equal(m.kind, XRD_VITURE_KIND_REPLY);
+    assert_int_equal(m.cmd_id, XRD_VITURE_CMD_GET_MODE);
+    assert_int_equal(m.len, 2);
+    assert_true(xrd_viture_is_reply(&m, XRD_VITURE_CMD_GET_MODE));
+    assert_int_equal(m.data[0], 0);                         /* status */
+    assert_int_equal(m.data[1], XRD_VITURE_MODE_SBS_3840); /* 3840x1080 SBS */
 }
 
 static void parse_real_imu(void **state)
@@ -276,10 +363,14 @@ int main(void)
         cmocka_unit_test(crc_ccitt_check),
         cmocka_unit_test(cmd_imu_on_layout),
         cmocka_unit_test(cmd_too_long),
+        cmocka_unit_test(get_mode_frame),
+        cmocka_unit_test(set_mode_frame),
+        cmocka_unit_test(is_reply_matches),
         cmocka_unit_test(parse_roundtrip),
         cmocka_unit_test(parse_bad_crc),
         cmocka_unit_test(parse_bad_header),
         cmocka_unit_test(parse_real_reply),
+        cmocka_unit_test(parse_real_mode_reply),
         cmocka_unit_test(parse_real_imu),
         cmocka_unit_test(parse_truncated),
         cmocka_unit_test(imu_big_endian),

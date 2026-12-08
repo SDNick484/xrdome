@@ -1,4 +1,5 @@
 /* The JNI surface of libxrdome_jni.so (NativeBridge.kt). */
+#include <errno.h>
 #include <jni.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -11,6 +12,7 @@
 
 #include "devices.h"
 #include "gl_info.h"
+#include "pose/pose.h"
 #include "render_loop.h"
 #include "store/filestate.h"
 
@@ -327,4 +329,80 @@ Java_io_github_sdnick484_xrdome_NativeBridge_saveRecord(JNIEnv *env, jobject thi
     }
     jstr_release(env, dir, d);
     jstr_release(env, label, lb);
+}
+
+/* --- The glasses' USB control channel (plan Task 9, spec 5.5): a pose source of its own, opened
+ * before the Presentation, since the display-mode switch is what makes the 3840x1080 display
+ * appear. The handle is the xrd_pose_source. Every call below blocks (USB transfers with
+ * timeouts of up to about 1 s each): call them on a worker thread, never the main or the render
+ * thread, and never at the same time as poseClose on the same handle. --- */
+
+static xrd_pose_source *pose_of(jlong p)
+{
+    return (xrd_pose_source *)(intptr_t)p;
+}
+
+/* Opens a pose source from a spec ("viture-usb:fd=N": the descriptor the app got from
+ * UsbManager, interfaces 0 and 1 claimed). 0 on failure, the reason in lastError(). */
+JNIEXPORT jlong JNICALL
+Java_io_github_sdnick484_xrdome_NativeBridge_poseOpen(JNIEnv *env, jobject thiz, jstring spec)
+{
+    (void)thiz;
+    g_err[0] = '\0';
+    const char *s = jstr(env, spec);
+    if (!s) {
+        snprintf(g_err, sizeof g_err, "no pose spec");
+        return 0;
+    }
+    xrd_pose_source *src = xrd_pose_source_create(s, g_err, sizeof g_err);
+    jstr_release(env, spec, s);
+    return (jlong)(intptr_t)src;
+}
+
+/* Closes the source (the IMU off, the reader stopped). The descriptor stays the app's. 0 is
+ * accepted. */
+JNIEXPORT void JNICALL
+Java_io_github_sdnick484_xrdome_NativeBridge_poseClose(JNIEnv *env, jobject thiz, jlong p)
+{
+    (void)env;
+    (void)thiz;
+    xrd_pose_source_destroy(pose_of(p));
+}
+
+/* The glasses' display mode (XRD_DISPLAY_MODE_*), -1 on an error, -2 when the source has no
+ * display-mode command (NativeBridge.MODE_ERROR and MODE_UNSUPPORTED). */
+JNIEXPORT jint JNICALL
+Java_io_github_sdnick484_xrdome_NativeBridge_displayMode(JNIEnv *env, jobject thiz, jlong p)
+{
+    (void)env;
+    (void)thiz;
+    if (!p)
+        return -1;
+    int mode = 0;
+    int rc = xrd_pose_display_mode(pose_of(p), &mode);
+    if (rc > 0)
+        return -2;
+    if (rc < 0) {
+        __android_log_print(ANDROID_LOG_WARN, "xrdome", "display mode read failed: %s",
+                            strerror(errno));
+        return -1;
+    }
+    return mode;
+}
+
+/* xrd_pose_set_display_mode: 0 sent (a missing reply is tolerated), -1 an error, 1 not supported
+ * by the source. */
+JNIEXPORT jint JNICALL
+Java_io_github_sdnick484_xrdome_NativeBridge_setDisplayMode(JNIEnv *env, jobject thiz, jlong p,
+                                                            jint mode)
+{
+    (void)env;
+    (void)thiz;
+    if (!p)
+        return -1;
+    int rc = xrd_pose_set_display_mode(pose_of(p), (int)mode);
+    if (rc < 0)
+        __android_log_print(ANDROID_LOG_WARN, "xrdome", "display mode switch to 0x%x failed: %s",
+                            (unsigned)mode, strerror(errno));
+    return rc;
 }

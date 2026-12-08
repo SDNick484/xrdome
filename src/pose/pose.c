@@ -1,5 +1,6 @@
 #include "pose/pose.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,4 +62,22 @@ void xrd_pose_source_destroy(xrd_pose_source *s)
         return;
     s->close(s);
     free(s);
+}
+
+int xrd_pose_display_mode(xrd_pose_source *s, int *mode)
+{
+    if (!s || !mode) {
+        errno = EINVAL;
+        return -1;
+    }
+    return s->display_mode ? s->display_mode(s, mode) : 1;
+}
+
+int xrd_pose_set_display_mode(xrd_pose_source *s, int mode)
+{
+    if (!s) {
+        errno = EINVAL;
+        return -1;
+    }
+    return s->set_display_mode ? s->set_display_mode(s, mode) : 1;
 }

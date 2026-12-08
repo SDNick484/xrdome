@@ -47,6 +47,24 @@ What the phone says instead:
 The field of view is the VITURE Pro XR's (43 degrees, from the shared core's device table); there
 is no head tracking yet, so the picture stays fixed straight ahead.
 
+### Switching the glasses to 3D (VITURE)
+
+The app can switch a VITURE Pro XR between 2D (1920x1080) and 3D (3840x1080 side by side) over
+USB, the way the glasses' own button does, so you do not have to hold the button before each film.
+The playback screen that uses it arrives with plan Task 6; once it does:
+
+1. When you press play with the glasses in 2D, the phone shows that it is switching them to 3D and
+   waits for the 3840x1080 display, up to 10 seconds. The glasses' picture goes dark for a moment
+   while they change mode.
+2. If the 3D display does not come in time, the phone shows "The glasses did not switch to 3D".
+   Use the glasses' button (front left, hold 2 seconds) and press play again.
+3. When playback stops (Stop, Home, a call, the screen locking), the app puts the glasses back in
+   the mode they were in before, so a desktop in 2D comes back in 2D. If they were already in 3D,
+   they are left in 3D. If the app crashes, it cannot restore the mode: use the button.
+
+Unplugging the glasses mid-film needs no restore: they come back in 1920x1080 after every
+reconnect anyway. The XREAL Air 2 Pro gets the same switch with its own support (plan Task 11).
+
 ### Per-file memory
 
 Like the Linux player, the app remembers each film's view: zoom, swap-eyes and the content FOV. They

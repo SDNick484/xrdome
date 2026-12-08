@@ -17,7 +17,18 @@ typedef struct xrd_pose_source {
     int  (*open)(struct xrd_pose_source *, const char *args);
     int  (*latest)(struct xrd_pose_source *, xrd_pose *out);  /* non-blocking */
     void (*close)(struct xrd_pose_source *);
+    /* Optional, NULL when the glasses behind the backend have no display-mode
+     * command: see xrd_pose_display_mode and xrd_pose_set_display_mode. */
+    int  (*display_mode)(struct xrd_pose_source *, int *mode);
+    int  (*set_display_mode)(struct xrd_pose_source *, int mode);
 } xrd_pose_source;
+
+/* Display modes of the glasses, as xrd_pose_display_mode reports them and
+ * xrd_pose_set_display_mode takes them. The values are the VITURE protocol's
+ * mode bytes (ASCII '1' and '2'); a backend whose glasses use others maps
+ * them. */
+#define XRD_DISPLAY_MODE_1080 0x31     /* 1920x1080, 2D */
+#define XRD_DISPLAY_MODE_SBS_3840 0x32 /* 3840x1080 side by side, 3D */
 
 /* spec = "name" or "name:key=val,key=val". Names: "null", "udp-opentrack",
  * "viture-usb".
@@ -42,5 +53,22 @@ uint32_t xrd_pose_udp_dropped(const xrd_pose_source *s);
 /* viture-usb packets rejected by xrd_viture_parse (bad header, length or
  * CRC) or carrying no usable angles; 0 for other backends or NULL. */
 uint32_t xrd_pose_viture_dropped(const xrd_pose_source *s);
+
+/* The glasses' display mode, through the backend's USB control channel.
+ * 0 with *mode set, -1 on an error (errno: EBADF when the source is not open,
+ * ETIMEDOUT when the glasses did not answer, EIO on an error status), 1 when
+ * this backend has no display-mode command (null, udp-opentrack). viture-usb:
+ * the glasses may ignore a read right after a switch while their display
+ * re-clocks; it then reports the mode last asked for. Blocks up to about 1 s:
+ * call it off the UI and render threads, never concurrently with destroy. */
+int xrd_pose_display_mode(xrd_pose_source *s, int *mode);
+
+/* Switches the glasses to mode (XRD_DISPLAY_MODE_1080 or _SBS_3840). 0 when
+ * the command was sent and not refused (a missing reply is tolerated: the
+ * display re-clocks, so whether it took is seen when the new display mode
+ * appears), -1 on an error (errno: EINVAL for another mode, nothing sent;
+ * EBADF, EIO as above), 1 when this backend has none. Blocks up to about 1 s,
+ * with the same threading rule as xrd_pose_display_mode. */
+int xrd_pose_set_display_mode(xrd_pose_source *s, int mode);
 
 #endif

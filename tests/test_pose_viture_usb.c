@@ -1,10 +1,12 @@
 #define _POSIX_C_SOURCE 200809L /* pthread */
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <setjmp.h>
 #include <stdint.h>
+#include <errno.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -38,6 +40,19 @@ typedef struct {
     uint16_t reply_id;
     uint8_t reply_status;
     const uint8_t *reply_frame; /* when set, the auto reply is these 64 bytes */
+    /* Display mode, the glasses' side: with emulate_mode, a read (0x07) is
+     * answered FF FD [0, mode] and a set (0x08) stores the mode and is
+     * answered FF FD [set_status]. */
+    bool emulate_mode;
+    uint8_t mode;
+    uint8_t set_status;
+    int drop_replies;        /* the next n auto replies are never sent */
+    uint64_t reply_delay_ns; /* an auto reply becomes readable this long after the write */
+    uint64_t ring_ready[RING];
+    /* Reads from a thread other than owner while watch is set. */
+    bool watch;
+    pthread_t owner;
+    int foreign_reads;
 } fake_ep;
 
 static void fake_init(fake_ep *f)
@@ -58,6 +73,7 @@ static void push_locked(fake_ep *f, const uint8_t *buf, int len)
         fail_msg("fake ring full");
     memcpy(f->ring[f->tail], buf, (size_t)len);
     f->ring_len[f->tail] = len;
+    f->ring_ready[f->tail] = 0;
     f->tail = (f->tail + 1) % RING;
 }
 
@@ -83,7 +99,9 @@ static int fake_read(void *ctx, uint8_t *buf, size_t len, int timeout_ms)
         pthread_mutex_unlock(&f->mu);
         return -1;
     }
-    if (f->head != f->tail) {
+    if (f->watch && !pthread_equal(pthread_self(), f->owner))
+        f->foreign_reads++;
+    if (f->head != f->tail && xrd_now_ns() >= f->ring_ready[f->head]) {
         int n = f->ring_len[f->head];
         if ((size_t)n > len)
             n = (int)len;
@@ -106,11 +124,27 @@ static int fake_write(void *ctx, const uint8_t *buf, size_t len, int timeout_ms)
         memcpy(f->writes[f->nwrites++], buf, len);
     if (f->auto_reply) {
         uint8_t reply[64];
-        if (f->reply_frame)
+        uint16_t cmd = len >= 0x10 ? (uint16_t)(buf[0x0E] | (buf[0x0F] << 8)) : 0;
+        if (f->emulate_mode && cmd == XRD_VITURE_CMD_GET_MODE) {
+            const uint8_t d[2] = {0, f->mode};
+            xrd_viture_cmd(cmd, d, 2, reply);
+            reply[1] = XRD_VITURE_KIND_REPLY;
+        } else if (f->emulate_mode && cmd == XRD_VITURE_CMD_SET_MODE) {
+            if (f->set_status == 0)
+                f->mode = buf[0x12];
+            xrd_viture_cmd(cmd, &f->set_status, 1, reply);
+            reply[1] = XRD_VITURE_KIND_REPLY;
+        } else if (f->reply_frame) {
             memcpy(reply, f->reply_frame, 64);
-        else
+        } else {
             xrd_viture_cmd(f->reply_id, &f->reply_status, 1, reply);
-        push_locked(f, reply, 64);
+        }
+        if (f->drop_replies > 0) {
+            f->drop_replies--;
+        } else {
+            push_locked(f, reply, 64);
+            f->ring_ready[(f->tail + RING - 1) % RING] = xrd_now_ns() + f->reply_delay_ns;
+        }
     }
     pthread_mutex_unlock(&f->mu);
     return (int)len;
@@ -442,6 +476,266 @@ static void dropped_other_backends(void **state)
     xrd_pose_source_destroy(s);
 }
 
+/* The frame written last on the MCU pair. */
+static void last_write(fake_ep *f, uint8_t out[64])
+{
+    pthread_mutex_lock(&f->mu);
+    assert_true(f->nwrites >= 1);
+    memcpy(out, f->writes[f->nwrites - 1], 64);
+    pthread_mutex_unlock(&f->mu);
+}
+
+static void display_mode_reads(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_1080;
+    xrd_pose_source *s = open_src(f, "");
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_1080);
+    uint8_t want[64], got[64];
+    xrd_viture_cmd(XRD_VITURE_CMD_GET_MODE, NULL, 0, want);
+    last_write(&f->mcu, got);
+    assert_memory_equal(got, want, 64);
+    xrd_pose_source_destroy(s);
+}
+
+/* The read reply a VITURE Pro XR sent on 2026-12-07 (status 0, mode 0x32). */
+static void display_mode_real_reply(void **state)
+{
+    fakes *f = *state;
+    static const uint8_t real[64] = {
+        0xff, 0xfd, 0x77, 0x14, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa6, 0xfc,
+        0x24, 0x02, 0x07, 0x00, 0x00, 0x00, 0x00, 0x32,
+    };
+    xrd_pose_source *s = open_src(f, ""); /* IMU on answered by the default reply */
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.reply_frame = real;
+    pthread_mutex_unlock(&f->mcu.mu);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_SBS_3840);
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.reply_frame = NULL;
+    pthread_mutex_unlock(&f->mcu.mu);
+    xrd_pose_source_destroy(s);
+}
+
+static void set_display_mode_switches(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_1080;
+    xrd_pose_source *s = open_src(f, "");
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_SBS_3840), 0);
+    uint8_t want[64], got[64];
+    const uint8_t sbs = XRD_VITURE_MODE_SBS_3840;
+    xrd_viture_cmd(XRD_VITURE_CMD_SET_MODE, &sbs, 1, want);
+    last_write(&f->mcu, got);
+    assert_memory_equal(got, want, 64);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_SBS_3840);
+    /* And back, as the app restores the mode it read. */
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_1080), 0);
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_1080);
+    xrd_pose_source_destroy(s);
+}
+
+/* After a switch the display re-clocks and the glasses may answer neither
+ * the switch nor the next reads: the switch counts as sent and the read
+ * reports the mode asked for, until a read is answered again. */
+static void set_then_read_without_replies(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_1080;
+    xrd_pose_source *s = open_src(f, "");
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.drop_replies = 3; /* the switch and both read attempts */
+    pthread_mutex_unlock(&f->mcu.mu);
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_SBS_3840), 0);
+    int before = fake_nwrites(&f->mcu);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_SBS_3840);
+    assert_int_equal(fake_nwrites(&f->mcu), before + 2); /* tried twice */
+    /* A read that is answered is the glasses' word again. */
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.mode = XRD_DISPLAY_MODE_1080; /* the switch did not take */
+    pthread_mutex_unlock(&f->mcu.mu);
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_1080);
+    xrd_pose_source_destroy(s);
+}
+
+/* The first read is ignored, the retry answered. */
+static void read_retries_once(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_SBS_3840;
+    xrd_pose_source *s = open_src(f, "");
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.drop_replies = 1;
+    pthread_mutex_unlock(&f->mcu.mu);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_SBS_3840);
+    xrd_pose_source_destroy(s);
+}
+
+static void read_without_reply_fails(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    xrd_pose_source *s = open_src(f, "");
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.drop_replies = 2;
+    pthread_mutex_unlock(&f->mcu.mu);
+    int mode = 1234;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), -1);
+    assert_int_equal(errno, ETIMEDOUT);
+    assert_int_equal(mode, 1234);
+    xrd_pose_source_destroy(s);
+}
+
+static void set_refused_is_error(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_1080;
+    f->mcu.set_status = 2;
+    xrd_pose_source *s = open_src(f, "");
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_SBS_3840), -1);
+    assert_int_equal(errno, EIO);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_1080);
+    xrd_pose_source_destroy(s);
+}
+
+static void set_rejects_other_modes(void **state)
+{
+    fakes *f = *state;
+    xrd_pose_source *s = open_src(f, "");
+    int before = fake_nwrites(&f->mcu);
+    const int bad[] = {0, 0x30, 0x33, 1080, -1, 0x132};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        assert_int_equal(xrd_pose_set_display_mode(s, bad[i]), -1);
+        assert_int_equal(errno, EINVAL);
+    }
+    assert_int_equal(fake_nwrites(&f->mcu), before); /* nothing sent */
+    xrd_pose_source_destroy(s);
+}
+
+static void mode_needs_open_source(void **state)
+{
+    fakes *f = *state;
+    xrd_pose_source *s = make_src(f);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), -1);
+    assert_int_equal(errno, EBADF);
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_SBS_3840), -1);
+    assert_int_equal(errno, EBADF);
+    assert_int_equal(fake_nwrites(&f->mcu), 0);
+    free(s);
+}
+
+/* The reader drains the MCU interface every 100 ms; while a mode command
+ * waits for its reply (here 350 ms late) it must not read there, or it could
+ * take the reply. Every MCU read in that window is the caller's. */
+static void mode_reply_not_drained(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_SBS_3840;
+    xrd_pose_source *s = open_src(f, "");
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.reply_delay_ns = 350000000ull;
+    f->mcu.owner = pthread_self();
+    f->mcu.foreign_reads = 0;
+    f->mcu.watch = true;
+    pthread_mutex_unlock(&f->mcu.mu);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_SBS_3840);
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.watch = false;
+    int foreign = f->mcu.foreign_reads;
+    f->mcu.reply_delay_ns = 0;
+    pthread_mutex_unlock(&f->mcu.mu);
+    assert_int_equal(foreign, 0);
+    /* The reader still drains once no command is waiting. */
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.foreign_reads = 0;
+    f->mcu.watch = true;
+    pthread_mutex_unlock(&f->mcu.mu);
+    xrd_sleep_ns(250000000ull);
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.watch = false;
+    foreign = f->mcu.foreign_reads;
+    pthread_mutex_unlock(&f->mcu.mu);
+    assert_true(foreign >= 1);
+    xrd_pose_source_destroy(s);
+}
+
+typedef struct {
+    xrd_pose_source *s;
+    int rc;
+    atomic_bool done;
+} set_job;
+
+static void *set_sbs(void *arg)
+{
+    set_job *j = arg;
+    j->rc = xrd_pose_set_display_mode(j->s, XRD_DISPLAY_MODE_SBS_3840);
+    atomic_store(&j->done, true);
+    return NULL;
+}
+
+/* Head tracking goes on while a mode command waits for its reply. */
+static void pose_flows_during_mode_command(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_1080;
+    xrd_pose_source *s = open_src(f, "");
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.drop_replies = 1; /* the switch waits its full second */
+    pthread_mutex_unlock(&f->mcu.mu);
+    set_job j = {.s = s, .rc = 99};
+    atomic_init(&j.done, false);
+    pthread_t th;
+    assert_int_equal(pthread_create(&th, NULL, set_sbs, &j), 0);
+    xrd_sleep_ns(50000000ull);
+    push_ypr(f, 0, 0, 90);
+    xrd_pose p;
+    assert_true(wait_pose(s, 1, &p));
+    assert_false(atomic_load(&j.done)); /* the switch is still waiting */
+    expect_fwd(p.q, -1, 0, 0);
+    pthread_join(th, NULL);
+    assert_int_equal(j.rc, 0);
+    xrd_pose_source_destroy(s);
+}
+
+static void display_mode_other_backends(void **state)
+{
+    (void)state;
+    char err[64];
+    xrd_pose_source *s = xrd_pose_source_create("null", err, sizeof err);
+    assert_non_null(s);
+    int mode = 1234;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 1);
+    assert_int_equal(mode, 1234);
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_SBS_3840), 1);
+    xrd_pose_source_destroy(s);
+    assert_int_equal(xrd_pose_display_mode(NULL, &mode), -1);
+    assert_int_equal(xrd_pose_set_display_mode(NULL, XRD_DISPLAY_MODE_1080), -1);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -459,6 +753,18 @@ int main(void)
         cmocka_unit_test_setup_teardown(injected_rejects_fd_and_bad_args, setup, teardown),
         cmocka_unit_test(spec_strings),
         cmocka_unit_test(dropped_other_backends),
+        cmocka_unit_test_setup_teardown(display_mode_reads, setup, teardown),
+        cmocka_unit_test_setup_teardown(display_mode_real_reply, setup, teardown),
+        cmocka_unit_test_setup_teardown(set_display_mode_switches, setup, teardown),
+        cmocka_unit_test_setup_teardown(set_then_read_without_replies, setup, teardown),
+        cmocka_unit_test_setup_teardown(read_retries_once, setup, teardown),
+        cmocka_unit_test_setup_teardown(read_without_reply_fails, setup, teardown),
+        cmocka_unit_test_setup_teardown(set_refused_is_error, setup, teardown),
+        cmocka_unit_test_setup_teardown(set_rejects_other_modes, setup, teardown),
+        cmocka_unit_test_setup_teardown(mode_needs_open_source, setup, teardown),
+        cmocka_unit_test_setup_teardown(mode_reply_not_drained, setup, teardown),
+        cmocka_unit_test_setup_teardown(pose_flows_during_mode_command, setup, teardown),
+        cmocka_unit_test(display_mode_other_backends),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
