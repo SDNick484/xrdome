@@ -87,17 +87,17 @@ object NativeBridge {
     external fun poseClose(p: Long)
 
     /**
-     * The glasses' display mode ([DisplayMode.MODE_1080], [DisplayMode.SBS_3840]), or
-     * [DisplayMode.ERROR], or [DisplayMode.UNSUPPORTED] for a source without a display-mode
-     * command. Right after [setDisplayMode] the glasses may not answer; the mode asked for is
-     * returned then.
+     * The glasses' display mode (a [DisplayMode] value such as [DisplayMode.MODE_1080_120] or
+     * [DisplayMode.SBS_3840], or a byte this app does not know), or [DisplayMode.ERROR], or
+     * [DisplayMode.UNSUPPORTED] for a source without a display-mode command. Right after
+     * [setDisplayMode] the glasses may not answer; the mode asked for is returned then.
      */
     external fun displayMode(p: Long): Int
 
     /**
-     * Switches the glasses to [mode] ([DisplayMode.MODE_1080] or [DisplayMode.SBS_3840]). 0 when
-     * sent (whether it took shows as the new display mode appearing), -1 on an error, 1 when the
-     * source has no display-mode command.
+     * Switches the glasses to [mode] (one of the five [DisplayMode] modes; any other value is
+     * refused and nothing is sent). 0 when sent (whether it took shows as the new display mode
+     * appearing), -1 on an error, 1 when the source has no display-mode command.
      */
     external fun setDisplayMode(p: Long, mode: Int): Int
 }

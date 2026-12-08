@@ -40,6 +40,7 @@ typedef struct {
     uint16_t reply_id;
     uint8_t reply_status;
     const uint8_t *reply_frame; /* when set, the auto reply is these 64 bytes */
+    const uint8_t *pre_reply;   /* when set, pushed (64 bytes) before each auto reply */
     /* Display mode, the glasses' side: with emulate_mode, a read (0x07) is
      * answered FF FD [0, mode] and a set (0x08) stores the mode and is
      * answered FF FD [set_status]. */
@@ -139,6 +140,8 @@ static int fake_write(void *ctx, const uint8_t *buf, size_t len, int timeout_ms)
         } else {
             xrd_viture_cmd(f->reply_id, &f->reply_status, 1, reply);
         }
+        if (f->pre_reply)
+            push_locked(f, f->pre_reply, 64);
         if (f->drop_replies > 0) {
             f->drop_replies--;
         } else {
@@ -622,12 +625,74 @@ static void set_rejects_other_modes(void **state)
     fakes *f = *state;
     xrd_pose_source *s = open_src(f, "");
     int before = fake_nwrites(&f->mcu);
-    const int bad[] = {0, 0x30, 0x33, 1080, -1, 0x132};
+    const int bad[] = {0, 0x30, 0x36, 0x41, 1080, -1, 0x132};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         assert_int_equal(xrd_pose_set_display_mode(s, bad[i]), -1);
         assert_int_equal(errno, EINVAL);
     }
     assert_int_equal(fake_nwrites(&f->mcu), before); /* nothing sent */
+    xrd_pose_source_destroy(s);
+}
+
+/* Every mode of the table is sent as its byte, the 90 and 120 Hz ones too. */
+static void set_accepts_all_modes(void **state)
+{
+    fakes *f = *state;
+    f->mcu.emulate_mode = true;
+    f->mcu.mode = XRD_DISPLAY_MODE_1080;
+    xrd_pose_source *s = open_src(f, "");
+    const int modes[] = {XRD_DISPLAY_MODE_1080, XRD_DISPLAY_MODE_SBS_3840,
+                         XRD_DISPLAY_MODE_1080_90, XRD_DISPLAY_MODE_1080_120,
+                         XRD_DISPLAY_MODE_SBS_3840_90};
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        assert_int_equal(xrd_pose_set_display_mode(s, modes[i]), 0);
+        uint8_t want[64], got[64];
+        const uint8_t byte = (uint8_t)modes[i];
+        xrd_viture_cmd(XRD_VITURE_CMD_SET_MODE, &byte, 1, want);
+        last_write(&f->mcu, got);
+        assert_memory_equal(got, want, 64);
+        int mode = 0;
+        assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+        assert_int_equal(mode, modes[i]);
+    }
+    xrd_pose_source_destroy(s);
+}
+
+/* The run on the Pro XR: SET 0x31 answered with the byte echoed, then an
+ * unsolicited 0x0301 frame, then the read says 0x34 (1080 at 120 Hz). The
+ * event is skipped and the glasses' answer, not the requested mode, wins. */
+static void real_set_then_event_then_read(void **state)
+{
+    fakes *f = *state;
+    static const uint8_t set_reply[64] = {
+        0xff, 0xfd, 0xd3, 0x42, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x71, 0x39,
+        0x9e, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x31,
+    };
+    static const uint8_t event[64] = {
+        0xff, 0xfd, 0x84, 0xf6, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x73, 0x71,
+        0x9e, 0x02, 0x01, 0x03, 0x00, 0x00, 0x08,
+    };
+    static const uint8_t read_reply[64] = {
+        0xff, 0xfd, 0xca, 0xb0, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x6c,
+        0x9e, 0x02, 0x07, 0x00, 0x00, 0x00, 0x00, 0x34,
+    };
+    xrd_pose_source *s = open_src(f, "");
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.reply_frame = set_reply;
+    pthread_mutex_unlock(&f->mcu.mu);
+    assert_int_equal(xrd_pose_set_display_mode(s, XRD_DISPLAY_MODE_1080), 0);
+    /* The read is answered by the event first, then its reply. */
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.pre_reply = event;
+    f->mcu.reply_frame = read_reply;
+    pthread_mutex_unlock(&f->mcu.mu);
+    int mode = 0;
+    assert_int_equal(xrd_pose_display_mode(s, &mode), 0);
+    assert_int_equal(mode, XRD_DISPLAY_MODE_1080_120);
+    pthread_mutex_lock(&f->mcu.mu);
+    f->mcu.reply_frame = NULL;
+    f->mcu.pre_reply = NULL;
+    pthread_mutex_unlock(&f->mcu.mu);
     xrd_pose_source_destroy(s);
 }
 
@@ -761,6 +826,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(read_without_reply_fails, setup, teardown),
         cmocka_unit_test_setup_teardown(set_refused_is_error, setup, teardown),
         cmocka_unit_test_setup_teardown(set_rejects_other_modes, setup, teardown),
+        cmocka_unit_test_setup_teardown(set_accepts_all_modes, setup, teardown),
+        cmocka_unit_test_setup_teardown(real_set_then_event_then_read, setup, teardown),
         cmocka_unit_test_setup_teardown(mode_needs_open_source, setup, teardown),
         cmocka_unit_test_setup_teardown(mode_reply_not_drained, setup, teardown),
         cmocka_unit_test_setup_teardown(pose_flows_during_mode_command, setup, teardown),

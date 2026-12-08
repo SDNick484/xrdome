@@ -116,6 +116,11 @@ typedef struct {
 _Static_assert(XRD_DISPLAY_MODE_1080 == XRD_VITURE_MODE_1080, "pose.h mode = protocol byte");
 _Static_assert(XRD_DISPLAY_MODE_SBS_3840 == XRD_VITURE_MODE_SBS_3840,
                "pose.h mode = protocol byte");
+_Static_assert(XRD_DISPLAY_MODE_1080_90 == XRD_VITURE_MODE_1080_90, "pose.h mode = protocol byte");
+_Static_assert(XRD_DISPLAY_MODE_1080_120 == XRD_VITURE_MODE_1080_120,
+               "pose.h mode = protocol byte");
+_Static_assert(XRD_DISPLAY_MODE_SBS_3840_90 == XRD_VITURE_MODE_SBS_3840_90,
+               "pose.h mode = protocol byte");
 
 static uint32_t f2u(float f)
 {
@@ -558,12 +563,14 @@ static int viture_display_mode(xrd_pose_source *src, int *mode)
     return out;
 }
 
-/* Sets the mode (command 0x08, the mode byte). A refused switch (an error
- * status) is an error; no reply at all is not, since the display re-clocks. */
+/* Sets the mode (command 0x08, the mode byte, 0x31 to 0x35 only; the Pro XR
+ * answers status 0 and echoes the byte, seen 2026-12-07). A refused switch (an
+ * error status) is an error; no reply at all is not, since the display
+ * re-clocks. */
 static int viture_set_display_mode(xrd_pose_source *src, int mode)
 {
     viture_backend *b = (viture_backend *)src;
-    if (mode != XRD_VITURE_MODE_1080 && mode != XRD_VITURE_MODE_SBS_3840) {
+    if (mode < XRD_VITURE_MODE_1080 || mode > XRD_VITURE_MODE_SBS_3840_90) {
         errno = EINVAL;
         return -1;
     }
