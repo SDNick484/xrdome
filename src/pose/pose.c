@@ -32,6 +32,8 @@ xrd_pose_source *xrd_pose_source_create(const char *spec, char *err, size_t errl
         s = xrd_pose_udp_alloc();
     else if (nlen == 10 && strncmp(spec, "viture-usb", 10) == 0)
         s = xrd_pose_viture_usb_alloc();
+    else if (nlen == 9 && strncmp(spec, "xreal-usb", 9) == 0)
+        s = xrd_pose_xreal_usb_alloc();
     else {
         char msg[160];
         snprintf(msg, sizeof msg, "unknown pose backend '%.*s'", (int)nlen, spec);
@@ -48,6 +50,8 @@ xrd_pose_source *xrd_pose_source_create(const char *spec, char *err, size_t errl
             set_err(err, errlen, xrd_pose_udp_open_error(s));
         else if (strcmp(s->name, "viture-usb") == 0)
             set_err(err, errlen, xrd_pose_viture_open_error(s));
+        else if (strcmp(s->name, "xreal-usb") == 0)
+            set_err(err, errlen, xrd_pose_xreal_open_error(s));
         else
             set_err(err, errlen, "failed to open pose backend");
         free(s);
@@ -80,4 +84,9 @@ int xrd_pose_set_display_mode(xrd_pose_source *s, int mode)
         return -1;
     }
     return s->set_display_mode ? s->set_display_mode(s, mode) : 1;
+}
+
+bool xrd_pose_calibrating(const xrd_pose_source *s)
+{
+    return s && s->calibrating ? s->calibrating(s) : false;
 }

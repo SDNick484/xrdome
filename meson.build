@@ -123,6 +123,8 @@ test_names = [
   'render_gles',
   'viture_proto',
   'pose_viture_usb',
+  'xreal_proto',
+  'pose_xreal_usb',
 ]
 # test_render and test_framesink_gl draw through a surfaceless Mesa EGL context.
 if not egl_dep.found()

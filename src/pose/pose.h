@@ -1,6 +1,7 @@
 #ifndef XRD_POSE_POSE_H
 #define XRD_POSE_POSE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -21,6 +22,9 @@ typedef struct xrd_pose_source {
      * command: see xrd_pose_display_mode and xrd_pose_set_display_mode. */
     int  (*display_mode)(struct xrd_pose_source *, int *mode);
     int  (*set_display_mode)(struct xrd_pose_source *, int mode);
+    /* Optional, NULL for a backend without a calibration: see
+     * xrd_pose_calibrating. */
+    bool (*calibrating)(const struct xrd_pose_source *);
 } xrd_pose_source;
 
 /* Display modes of the glasses, as xrd_pose_display_mode reports them and
@@ -31,15 +35,23 @@ typedef struct xrd_pose_source {
 #define XRD_DISPLAY_MODE_SBS_3840 0x32 /* 3840x1080 side by side, 3D */
 
 /* spec = "name" or "name:key=val,key=val". Names: "null", "udp-opentrack",
- * "viture-usb".
+ * "viture-usb", "xreal-usb".
  * udp-opentrack keys: port (default 4242), yaw, pitch, roll (each 1 or -1,
  * default 1).
  * viture-usb keys: fd=N (a usbfs descriptor with interfaces 0 and 1 claimed,
  * as an Android app gets from UsbManager) or dev=/dev/bus/usb/BBB/DDD
  * (opened and claimed by the backend), and yaw, pitch, roll as above. Linux
  * and Android only; elsewhere it fails with "viture-usb: Linux and Android
- * only". Allocates the backend, calls open(); returns NULL with err set
- * on failure. */
+ * only".
+ * xreal-usb keys (XREAL Air 2 Pro): fd=N (interfaces 3 and 4 claimed) or
+ * dev=/dev/bus/usb/BBB/DDD as above, and the endpoints, which have no
+ * defaults: imu_in, mcu_in, mcu_out, and imu_out when the IMU interface has
+ * an interrupt OUT endpoint (0xNN or decimal); yaw, pitch, roll as above.
+ * Linux and Android only, as viture-usb. Open takes 1 to 5 s (it reads the
+ * glasses' config). Its display modes map to the values below as
+ * pose/xreal_proto.h says.
+ * Allocates the backend, calls open(); returns NULL with err set on
+ * failure. */
 xrd_pose_source *xrd_pose_source_create(const char *spec, char *err, size_t errlen);
 
 /* Calls close() and frees. NULL is accepted. */
@@ -53,6 +65,16 @@ uint32_t xrd_pose_udp_dropped(const xrd_pose_source *s);
 /* viture-usb packets rejected by xrd_viture_parse (bad header, length or
  * CRC) or carrying no usable angles; 0 for other backends or NULL. */
 uint32_t xrd_pose_viture_dropped(const xrd_pose_source *s);
+
+/* xreal-usb reports rejected (a command reply with a bad CRC, an IMU packet
+ * that cannot be used); 0 for other backends or NULL. */
+uint32_t xrd_pose_xreal_dropped(const xrd_pose_source *s);
+
+/* true while the backend calibrates (xreal-usb: from open until the glasses
+ * have lain still for 5 s; the view holds its heading meanwhile), false once
+ * done, for a backend without a calibration, or NULL. Non-blocking; not
+ * concurrently with destroy. */
+bool xrd_pose_calibrating(const xrd_pose_source *s);
 
 /* The glasses' display mode, through the backend's USB control channel.
  * 0 with *mode set, -1 on an error (errno: EBADF when the source is not open,
