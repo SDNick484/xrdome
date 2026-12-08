@@ -1574,6 +1574,28 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   glasses already in 3D: no switch, and they stay in 3D after Stop. Then H7 (audio route) and H8
   (a full film, the spec 1 success test). The first set sent to real glasses is part of that run.
 
+## H6: XREAL Air 2 Pro protocol (gate for issue #111, 2026-12-07)
+- Question (spec 7, H6): does ar-drivers-rs's XREAL protocol (MIT, `src/nreal_air.rs`) cover the Air
+  2 Pro? Answered for the protocol through Windows HID on the Windows 11 desktop, not by running
+  ar-drivers-rs on Linux: usbipd-win could not attach USB devices to WSL2 in mirrored networking mode.
+  A Python probe implemented the crate's packet formats from its source.
+- The glasses enumerate as `3318:0432` (the crate's `AIR_2_PRO_PID`) with HID interfaces 3 to 6 and
+  audio; the crate's IMU interface 3 and MCU interface 4 are the ones that answer. On one USB-C port of
+  the desktop only the display appeared (no USB data); another port gave the full device.
+- IMU interface (head `0xAA`, CRC-32 over the length field onward): stream off and on (`0x19`, data 0
+  and 1) were answered (`aa … 19 00`); the config length request (`0x14`) answered 38892 bytes with
+  a valid CRC. The stream was off when found and was left off.
+- IMU data (`01 02` packets, 64 bytes): about 1000 per second by the device's timestamps (943 counted
+  over HID in 2 s). Decoded with the crate's layout (i24 gyro and accel at 18 and 33, each with its
+  multiplier and divisor): at rest the accelerometer magnitude was 1.02 g and the gyro under 1.3 deg/s
+  on each axis, so the layout and scaling hold for this model.
+- MCU interface (head `0xFD`, CRC-32, request id, cmd id at 15, data at 22): display-mode GET (`0x07`)
+  answered status 0, mode 1 (mirror 60 Hz), matching the 1920x1080 at 60 Hz display Windows showed.
+  The reply CRC checks. SET was not sent.
+- Result: **pass** for the protocol. A 0.6 s raw capture (IMU at rest, about 500 packets, and the GET
+  reply) is kept outside the repository for Task 10's fixtures. Not covered: the crate itself, Linux
+  usbfs, the config JSON (biases), and calibration.
+
 ## Android Task 12: per-file memory (issue #113, 2026-12-07)
 - Spec 5.7, plan Task 12. Core: `xrd_filestate_key_fd(fd, key, keylen)` hashes the same bytes as
   `xrd_filestate_key` (size, first and last 64 KiB, FNV-1a) with `pread`, so the descriptor's offset
