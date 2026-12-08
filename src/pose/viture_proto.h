@@ -25,8 +25,9 @@
 /* Every report is this long. */
 #define XRD_VITURE_REPORT 64
 /* Message kinds: the second byte of a frame. */
-#define XRD_VITURE_KIND_MCU 0xFE /* command, reply or event */
-#define XRD_VITURE_KIND_IMU 0xFC /* IMU packet */
+#define XRD_VITURE_KIND_MCU 0xFE   /* command or event */
+#define XRD_VITURE_KIND_REPLY 0xFD /* a command's reply (the Pro XR, 2026-12-07) */
+#define XRD_VITURE_KIND_IMU 0xFC   /* IMU packet */
 
 /* CRC-16-CCITT, polynomial 0x1021, initial value 0, no reflection, no final
  * xor (the CRC-16/XMODEM parameters). */
@@ -41,14 +42,14 @@ size_t xrd_viture_cmd(uint16_t cmd_id, const uint8_t *data, uint16_t len, uint8_
 
 /* A parsed frame. data points into the buffer given to xrd_viture_parse. */
 typedef struct {
-    uint8_t kind;    /* XRD_VITURE_KIND_MCU or XRD_VITURE_KIND_IMU */
+    uint8_t kind;    /* XRD_VITURE_KIND_MCU, _REPLY or _IMU */
     uint16_t cmd_id; /* header command id at 0x0E (0 on some replies) */
     uint32_t ts;     /* the device's 32-bit timestamp at offset 6 (LE) */
     uint16_t len;    /* data bytes: the length field minus 12 */
     const uint8_t *data;
 } xrd_viture_msg;
 
-/* false on a first byte other than FF, a second other than FE or FC, a
+/* false on a first byte other than FF, a second other than FE, FD or FC, a
  * buffer shorter than the header (18 bytes), a length field below 12 or
  * reaching past the buffer, or a CRC mismatch. */
 bool xrd_viture_parse(const uint8_t *buf, size_t len, xrd_viture_msg *out);

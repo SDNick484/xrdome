@@ -125,10 +125,56 @@ static void parse_bad_header(void **state)
     buf[0] = 0xFE;
     assert_false(xrd_viture_parse(buf, sizeof buf, &m));
     buf[0] = 0xFF;
-    buf[1] = 0xFD;
+    buf[1] = 0xFB;
     assert_false(xrd_viture_parse(buf, sizeof buf, &m));
+    buf[1] = 0xFD; /* a reply: the kind byte is outside the CRC */
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_int_equal(m.kind, XRD_VITURE_KIND_REPLY);
     buf[1] = 0xFE;
     assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+}
+
+/* Frames read from a VITURE Pro XR (35ca:101d) on 2026-12-07, through Windows
+ * HID (the report id byte removed), the rest of each 64-byte report zero. */
+static const uint8_t k_real_imu_on_reply[] = {
+    0xff, 0xfd, 0x98, 0xcc, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x92, 0x3f,
+    0x7e, 0x01, 0x15, 0x00, 0x00, 0x00, 0x00, 0x01,
+};
+static const uint8_t k_real_imu[] = {
+    0xff, 0xfc, 0x85, 0x5b, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa1, 0x3f,
+    0x7e, 0x01, 0x08, 0x03, 0x00, 0x00, 0x3f, 0xc0, 0x65, 0x38, 0x42, 0xa6,
+    0xdc, 0x67, 0x42, 0x27, 0x41, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x01, 0x0a,
+    0xf6, 0x00, 0x3f, 0x31, 0xb3, 0x20, 0xbe, 0x69, 0xc6, 0x18, 0x3f, 0x20,
+    0x03, 0xc4, 0x3e, 0x8c, 0x8c, 0x6c, 0x00, 0x00,
+};
+
+static void parse_real_reply(void **state)
+{
+    (void)state;
+    uint8_t buf[64] = {0};
+    memcpy(buf, k_real_imu_on_reply, sizeof k_real_imu_on_reply);
+    xrd_viture_msg m;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m)); /* our CRC matches the glasses' */
+    assert_int_equal(m.kind, XRD_VITURE_KIND_REPLY);
+    assert_int_equal(m.cmd_id, XRD_VITURE_CMD_IMU);
+    assert_int_equal(m.len, 2);
+    assert_int_equal(m.data[0], 0); /* status */
+    assert_int_equal(m.data[1], 1); /* IMU on */
+}
+
+static void parse_real_imu(void **state)
+{
+    (void)state;
+    uint8_t buf[64] = {0};
+    memcpy(buf, k_real_imu, sizeof k_real_imu);
+    xrd_viture_msg m;
+    assert_true(xrd_viture_parse(buf, sizeof buf, &m));
+    assert_int_equal(m.kind, XRD_VITURE_KIND_IMU);
+    float roll, pitch, yaw;
+    assert_true(xrd_viture_imu_ypr(&m, &roll, &pitch, &yaw));
+    assert_true(fabsf(roll - 1.503f) < 1e-3f);
+    assert_true(fabsf(pitch - 83.430f) < 1e-3f);
+    assert_true(fabsf(yaw - 41.814f) < 1e-3f);
 }
 
 static void parse_truncated(void **state)
@@ -233,6 +279,8 @@ int main(void)
         cmocka_unit_test(parse_roundtrip),
         cmocka_unit_test(parse_bad_crc),
         cmocka_unit_test(parse_bad_header),
+        cmocka_unit_test(parse_real_reply),
+        cmocka_unit_test(parse_real_imu),
         cmocka_unit_test(parse_truncated),
         cmocka_unit_test(imu_big_endian),
         cmocka_unit_test(to_gl_level_forward),

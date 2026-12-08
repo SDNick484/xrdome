@@ -104,7 +104,8 @@ bool xrd_viture_parse(const uint8_t *buf, size_t len, xrd_viture_msg *out)
 {
     if (!buf || len < OFF_DATA || buf[0] != 0xFF)
         return false;
-    if (buf[1] != XRD_VITURE_KIND_MCU && buf[1] != XRD_VITURE_KIND_IMU)
+    if (buf[1] != XRD_VITURE_KIND_MCU && buf[1] != XRD_VITURE_KIND_REPLY &&
+        buf[1] != XRD_VITURE_KIND_IMU)
         return false;
     uint16_t field = get_le16(buf + OFF_LEN);
     /* The frame runs from the length field to OFF_LEN + 2 + field. */
