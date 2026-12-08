@@ -344,9 +344,9 @@ static void mode_mapping(void **state)
     (void)state;
     assert_int_equal(xrd_xreal_mode_to_display(1), XRD_DISPLAY_MODE_1080);
     assert_int_equal(xrd_xreal_mode_to_display(3), XRD_DISPLAY_MODE_SBS_3840);
-    assert_int_equal(xrd_xreal_mode_to_display(10), 0x33);
-    assert_int_equal(xrd_xreal_mode_to_display(11), 0x34);
-    assert_int_equal(xrd_xreal_mode_to_display(9), 0x35);
+    assert_int_equal(xrd_xreal_mode_to_display(10), XRD_DISPLAY_MODE_1080_90);
+    assert_int_equal(xrd_xreal_mode_to_display(11), XRD_DISPLAY_MODE_1080_120);
+    assert_int_equal(xrd_xreal_mode_to_display(9), XRD_DISPLAY_MODE_SBS_3840_90);
     assert_int_equal(xrd_xreal_mode_to_display(4), 0x104);
     assert_int_equal(xrd_xreal_mode_to_display(5), 0x105);
     assert_int_equal(xrd_xreal_mode_to_display(8), 0x108);

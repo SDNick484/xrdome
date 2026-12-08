@@ -20,10 +20,14 @@
  * then the mode) and set it (data [mode]). From obs-nyan-real-3dof. */
 #define XRD_VITURE_CMD_GET_MODE 0x07
 #define XRD_VITURE_CMD_SET_MODE 0x08
-/* Display modes, ASCII digits: '1' 1920x1080 (2D), '2' 3840x1080 side by
- * side (3D). */
-#define XRD_VITURE_MODE_1080 0x31
-#define XRD_VITURE_MODE_SBS_3840 0x32
+/* Display modes: the size and the refresh rate in one byte. The table is
+ * elasticjava/viture-v2's PROTOCOL.md (MIT; from VITURE's public protocol
+ * header); 0x31, 0x32 and 0x34 were seen on the Pro XR on 2026-12-07. */
+#define XRD_VITURE_MODE_1080 0x31        /* 1920x1080 at 60 Hz, 2D */
+#define XRD_VITURE_MODE_SBS_3840 0x32    /* 3840x1080 at 60 Hz, side by side */
+#define XRD_VITURE_MODE_1080_90 0x33     /* 1920x1080 at 90 Hz, 2D */
+#define XRD_VITURE_MODE_1080_120 0x34    /* 1920x1080 at 120 Hz, 2D */
+#define XRD_VITURE_MODE_SBS_3840_90 0x35 /* 3840x1080 at 90 Hz, side by side */
 /* Interfaces and endpoints of the glasses (35ca:101d, 64-byte reports). */
 #define XRD_VITURE_IF_IMU 0
 #define XRD_VITURE_IF_MCU 1

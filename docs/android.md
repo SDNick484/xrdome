@@ -53,14 +53,15 @@ The app can switch a VITURE Pro XR between 2D (1920x1080) and 3D (3840x1080 side
 USB, the way the glasses' own button does, so you do not have to hold the button before each film.
 The playback screen that uses it arrives with plan Task 6; once it does:
 
-1. When you press play with the glasses in 2D, the phone shows that it is switching them to 3D and
-   waits for the 3840x1080 display, up to 10 seconds. The glasses' picture goes dark for a moment
-   while they change mode.
+1. When you press play with the glasses in 2D (1920x1080 at 60, 90 or 120 Hz), the phone shows
+   that it is switching them to 3D and waits for the 3840x1080 display (at 60 Hz), up to 10
+   seconds. The glasses' picture goes dark for a moment while they change mode.
 2. If the 3D display does not come in time, the phone shows "The glasses did not switch to 3D".
    Use the glasses' button (front left, hold 2 seconds) and press play again.
 3. When playback stops (Stop, Home, a call, the screen locking), the app puts the glasses back in
-   the mode they were in before, so a desktop in 2D comes back in 2D. If they were already in 3D,
-   they are left in 3D. If the app crashes, it cannot restore the mode: use the button.
+   the exact mode they were in before, refresh rate included, so a desktop in 2D comes back in 2D.
+   If they were already in 3D (at 60 or 90 Hz), they are left alone. If the app crashes, it cannot
+   restore the mode: use the button.
 
 Unplugging the glasses mid-film needs no restore: they come back in 1920x1080 after every
 reconnect anyway. The XREAL Air 2 Pro gets the same switch with its own support (plan Task 11).

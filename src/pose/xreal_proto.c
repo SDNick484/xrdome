@@ -72,12 +72,6 @@
 #define SAMPLE_LEN 42 /* through the accelerometer's z */
 #define STANDARD_G 9.81 /* the crate's g */
 
-/* The display modes beyond pose.h's two, as the VITURE bytes name them
- * (1920x1080 at 90 and 120 Hz, 3840x1080 at 90 Hz). */
-#define DISPLAY_1080_90 0x33
-#define DISPLAY_1080_120 0x34
-#define DISPLAY_SBS_90 0x35
-
 static uint16_t get_le16(const uint8_t *p)
 {
     return (uint16_t)(p[0] | (p[1] << 8));
@@ -432,9 +426,9 @@ int xrd_xreal_mode_to_display(int m)
     switch (m) {
     case XRD_XREAL_MODE_MIRROR_60: return XRD_DISPLAY_MODE_1080;
     case XRD_XREAL_MODE_SBS_60: return XRD_DISPLAY_MODE_SBS_3840;
-    case XRD_XREAL_MODE_MIRROR_90: return DISPLAY_1080_90;
-    case XRD_XREAL_MODE_MIRROR_120: return DISPLAY_1080_120;
-    case XRD_XREAL_MODE_SBS_90: return DISPLAY_SBS_90;
+    case XRD_XREAL_MODE_MIRROR_90: return XRD_DISPLAY_MODE_1080_90;
+    case XRD_XREAL_MODE_MIRROR_120: return XRD_DISPLAY_MODE_1080_120;
+    case XRD_XREAL_MODE_SBS_90: return XRD_DISPLAY_MODE_SBS_3840_90;
     default: return XRD_XREAL_DISPLAY_MODE_OTHER(m & 0xFF);
     }
 }
@@ -444,9 +438,9 @@ int xrd_xreal_mode_from_display(int d)
     switch (d) {
     case XRD_DISPLAY_MODE_1080: return XRD_XREAL_MODE_MIRROR_60;
     case XRD_DISPLAY_MODE_SBS_3840: return XRD_XREAL_MODE_SBS_60;
-    case DISPLAY_1080_90: return XRD_XREAL_MODE_MIRROR_90;
-    case DISPLAY_1080_120: return XRD_XREAL_MODE_MIRROR_120;
-    case DISPLAY_SBS_90: return XRD_XREAL_MODE_SBS_90;
+    case XRD_DISPLAY_MODE_1080_90: return XRD_XREAL_MODE_MIRROR_90;
+    case XRD_DISPLAY_MODE_1080_120: return XRD_XREAL_MODE_MIRROR_120;
+    case XRD_DISPLAY_MODE_SBS_3840_90: return XRD_XREAL_MODE_SBS_90;
     case XRD_XREAL_DISPLAY_MODE_OTHER(XRD_XREAL_MODE_SBS_72): return XRD_XREAL_MODE_SBS_72;
     case XRD_XREAL_DISPLAY_MODE_OTHER(XRD_XREAL_MODE_MIRROR_72): return XRD_XREAL_MODE_MIRROR_72;
     case XRD_XREAL_DISPLAY_MODE_OTHER(XRD_XREAL_MODE_HALF_SBS_60):

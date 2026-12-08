@@ -28,11 +28,15 @@ typedef struct xrd_pose_source {
 } xrd_pose_source;
 
 /* Display modes of the glasses, as xrd_pose_display_mode reports them and
- * xrd_pose_set_display_mode takes them. The values are the VITURE protocol's
- * mode bytes (ASCII '1' and '2'); a backend whose glasses use others maps
- * them. */
-#define XRD_DISPLAY_MODE_1080 0x31     /* 1920x1080, 2D */
-#define XRD_DISPLAY_MODE_SBS_3840 0x32 /* 3840x1080 side by side, 3D */
+ * xrd_pose_set_display_mode takes them: size and refresh rate together. The
+ * values are the VITURE protocol's mode bytes; a backend whose glasses use
+ * others maps them. A read may return a value outside this list (another
+ * model's mode): callers leave such a mode alone. */
+#define XRD_DISPLAY_MODE_1080 0x31        /* 1920x1080 at 60 Hz, 2D */
+#define XRD_DISPLAY_MODE_SBS_3840 0x32    /* 3840x1080 at 60 Hz, side by side, 3D */
+#define XRD_DISPLAY_MODE_1080_90 0x33     /* 1920x1080 at 90 Hz, 2D */
+#define XRD_DISPLAY_MODE_1080_120 0x34    /* 1920x1080 at 120 Hz, 2D */
+#define XRD_DISPLAY_MODE_SBS_3840_90 0x35 /* 3840x1080 at 90 Hz, side by side, 3D */
 
 /* spec = "name" or "name:key=val,key=val". Names: "null", "udp-opentrack",
  * "viture-usb", "xreal-usb".
@@ -85,7 +89,7 @@ bool xrd_pose_calibrating(const xrd_pose_source *s);
  * call it off the UI and render threads, never concurrently with destroy. */
 int xrd_pose_display_mode(xrd_pose_source *s, int *mode);
 
-/* Switches the glasses to mode (XRD_DISPLAY_MODE_1080 or _SBS_3840). 0 when
+/* Switches the glasses to mode (one of the XRD_DISPLAY_MODE_* values). 0 when
  * the command was sent and not refused (a missing reply is tolerated: the
  * display re-clocks, so whether it took is seen when the new display mode
  * appears), -1 on an error (errno: EINVAL for another mode, nothing sent;

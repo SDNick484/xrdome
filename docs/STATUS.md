@@ -1520,31 +1520,54 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
 - Spec 5.5, plan Task 9. Gate passed: the display-mode commands come from
   `src/core/transports/viture.cpp` of 8796n/obs-nyan-real-3dof (MIT file; facts from a
   disassembled VITURE Linux SDK 1.0.7), approved by the owner on 2026-12-07; credited in
-  `viture_proto.c`, `pose_viture_usb.c` and `docs/licence.md`, no code copied.
+  `viture_proto.c`, `pose_viture_usb.c` and `docs/licence.md`, no code copied. The table of mode
+  values is from elasticjava/viture-v2's `PROTOCOL.md` (MIT, constants of VITURE's public protocol
+  header), credited the same way.
 - Protocol (`viture_proto.h`): `XRD_VITURE_CMD_GET_MODE` `0x07` (no data; the `FF FD` reply's data
-  is status then mode), `XRD_VITURE_CMD_SET_MODE` `0x08` (one byte), modes `XRD_VITURE_MODE_1080`
-  `0x31` and `XRD_VITURE_MODE_SBS_3840` `0x32`; `xrd_viture_is_reply(m, cmd_id)` (an FD or FE frame,
-  header id `cmd_id` or 0, with a status byte), now also used by the IMU-on wait. The read was
-  checked on the Pro XR on 2026-12-07 through Windows HID: the reply was `ff fd 77 14 0e 00 … 07 00
-  00 00 00 32` (status 0, SBS), test `parse_real_mode_reply`. The set was **not** sent to the
-  glasses.
+  is status then mode), `XRD_VITURE_CMD_SET_MODE` `0x08` (one byte; the reply is status 0 and the
+  byte echoed). The mode byte is the size and the refresh rate together: `0x31` 1920x1080 at 60 Hz,
+  `0x32` 3840x1080 SBS at 60 Hz, `0x33` 1920x1080 at 90 Hz, `0x34` 1920x1080 at 120 Hz, `0x35`
+  3840x1080 SBS at 90 Hz (`XRD_VITURE_MODE_1080`, `_SBS_3840`, `_1080_90`, `_1080_120`,
+  `_SBS_3840_90`). `xrd_viture_is_reply(m, cmd_id)` (an FD or FE frame, header id `cmd_id` or 0,
+  with a status byte), now also used by the IMU-on wait.
+- Hardware, 2026-12-07, VITURE Pro XR (35ca:101d) through Windows HID (not usbfs), frames with the
+  report id removed:
+  - Read in SBS: `ff fd 77 14 0e 00 … 07 00 00 00 00 32`, and again `ff fd a5 09 … 07 00 00 00 00
+    32`: status 0, `0x32`.
+  - **Set `0x31` verified**: reply `ff fd d3 42 0e 00 … 08 00 00 00 00 31` (id `0x08`, status 0, the
+    byte echoed); Windows showed 1920x1080 at 120 Hz within 5 s. The read after it returned
+    **`0x34`** (`ff fd ca b0 … 07 00 00 00 00 34`), not `0x31`: asked for 1080 at 60 Hz, the glasses
+    went to 1080 at 120 Hz. An unsolicited frame came too: `ff fd 84 f6 0d 00 … 01 03 00 00 08`
+    (length 13, id `0x0301`, one data byte `0x08`), an event the reply wait skips.
+  - **Set `0x32` verified**: reply `ff fd 8c e3 0e 00 … 08 00 00 00 00 32`; Windows showed
+    3840x1080 at 60 Hz within 5 s; the read returned `0x32`. The pair was repeated once with the
+    same results.
+  - The IMU kept streaming through each switch: about 28 to 42 Hz for the 2 s after the set, then
+    about 59 Hz.
+  - Consequence: a 2D mode is not always `0x31`, so the app switches from any 2D mode (`0x31`,
+    `0x33`, `0x34`) and restores the exact byte it read. Still unverified: the same through usbfs
+    (`viture-usb`) and on Android.
+  - Tests `parse_real_mode_reply`, `parse_real_set_reply`, `parse_real_mode_120_reply`,
+    `parse_real_event` and `real_set_then_event_then_read` use these frames.
 - Core API (`pose.h`): `xrd_pose_display_mode(s, &mode)` and `xrd_pose_set_display_mode(s, mode)`,
   0 ok, -1 error (errno), 1 for a backend without the command (null, udp-opentrack), through two
   optional members of `xrd_pose_source` (NULL = not supported; XREAL, Task 10, fills them too).
-  `XRD_DISPLAY_MODE_1080` and `XRD_DISPLAY_MODE_SBS_3840` are the Viture bytes.
+  `XRD_DISPLAY_MODE_1080`, `_SBS_3840`, `_1080_90`, `_1080_120` and `_SBS_3840_90` are the Viture
+  bytes (`_Static_assert`s keep them equal).
 - Backend (`pose_viture_usb.c`): a mutex makes one MCU exchange at a time; `drain_mcu` (the reader,
   every 100 ms) only `trylock`s and skips its turn while a command waits, so it can neither take a
   mode reply nor block the IMU stream (tests `mode_reply_not_drained`,
   `pose_flows_during_mode_command`). A read is tried twice (500 ms each). After a set, the display
   re-clocks and the glasses may ignore reads (obs-nyan keeps the requested state for that reason):
   a set with no reply counts as sent, and unanswered reads report the mode asked for until a read
-  is answered. A refused set (non-zero status) is an error; any mode other than `0x31`/`0x32` is
-  refused with nothing sent.
+  is answered. A refused set (non-zero status) is an error; any mode outside `0x31` to `0x35` is
+  refused (`EINVAL`) with nothing sent.
 - JNI and Kotlin: `NativeBridge.poseOpen(spec): Long`, `poseClose(p)`, `displayMode(p): Int` (the
   mode, -1 error, -2 unsupported) and `setDisplayMode(p, mode): Int` (0, -1, 1). `play/DisplayMode.kt`
   holds the values, `SWITCH_TIMEOUT_MS` (10 s), `SWITCH_FAILED` ("The glasses did not switch to
-  3D"), `needsSwitch(read)` and `restoreTo(read)`; `DisplayModeTest` checks the values against
-  `pose.h`.
+  3D"), `needsSwitch(read)` (true for the 2D modes `0x31`, `0x33`, `0x34`; SBS, unreadable and
+  unknown modes are left alone) and `restoreTo(read)` (exactly the 2D mode read, else null);
+  `DisplayModeTest` checks the five values against `pose.h` and both rules.
 - Decision: the display-mode calls take a pose handle of their own (`poseOpen`), not the render
   loop's handle, because the switch has to happen before the Presentation exists: the 3840x1080
   display only appears after it. Task 8 should hand this same source to the render loop for head
@@ -1554,7 +1577,8 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   are not created here. What Task 6 must wire:
   - Get the USB descriptor (Task 8's `GlassesUsb`), `poseOpen("viture-usb:fd=N")` on a worker
     thread, and `read = displayMode(p)`.
-  - If `DisplayMode.needsSwitch(read)`: state `SwitchingToSbs`, `setDisplayMode(p, SBS_3840)`, then
+  - If `DisplayMode.needsSwitch(read)` (any 2D mode): state `SwitchingToSbs`,
+    `setDisplayMode(p, SBS_3840)`, then
     wait for `DisplayPicker` to find the 3840x1080 mode, at most `SWITCH_TIMEOUT_MS` (10 s); on
     timeout show `SWITCH_FAILED`, "The glasses did not switch to 3D", and do not open the
     Presentation. Then open the Presentation as now.
@@ -1564,15 +1588,16 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   - Tests `PlaybackStateTest.restoresModeOnStop` and `switchTimeout` (the plan's names) on the
     state machine.
 - Tests: `viture_proto` adds `get_mode_frame`, `set_mode_frame` (bytes and CRC computed
-  independently), `is_reply_matches`, `parse_real_mode_reply`; `pose_viture_usb` adds 12 with the
-  fake endpoints (read, the real reply, switch and back, no replies after a switch, one retry,
-  timeout, refused, bad modes, not open, the drain race, the pose during a command, other
-  backends). Desktop WSL2 (Gentoo, cmocka 2.0.2): the meson gate passes. The JNI and Kotlin build,
+  independently), `is_reply_matches` and four on the real frames above; `pose_viture_usb` adds 14
+  with the fake endpoints (read, the real reply, switch and back, all five modes, the real set,
+  event and `0x34` read in order, no replies after a switch, one retry, timeout, refused, bad
+  modes, not open, the drain race, the pose during a command, other backends). Desktop WSL2 (Gentoo, cmocka 2.0.2): the meson gate passes. The JNI and Kotlin build,
   lint and unit tests are proven by the `android` workflow only (no JDK or Android SDK here).
 - Owner steps, not yet run (after Task 6 and Task 8 land): on the Pixel 9 Pro XL with the glasses
   in 2D, press play: they switch to 3D and the film plays; press Stop: they return to 2D. With the
   glasses already in 3D: no switch, and they stay in 3D after Stop. Then H7 (audio route) and H8
-  (a full film, the spec 1 success test). The first set sent to real glasses is part of that run.
+  (a full film, the spec 1 success test). Include glasses left in 1080 at 120 Hz (`0x34`): they
+  must switch to 3D and come back at 120 Hz.
 
 ## H6: XREAL Air 2 Pro protocol (gate for issue #111, 2026-12-07)
 - Question (spec 7, H6): does ar-drivers-rs's XREAL protocol (MIT, `src/nreal_air.rs`) cover the Air
@@ -1619,7 +1644,9 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   (SBS 72 Hz 4, mirror 72 Hz 5, half-SBS 8, and any unknown byte) read as
   `XRD_XREAL_DISPLAY_MODE_OTHER(m)` = `0x100 | m`, so the app can restore what it read; a set
   accepts only the eight known modes (EINVAL, nothing sent, for anything else). Read retries and
-  the tolerance of an unanswered set follow `viture-usb`.
+  the tolerance of an unanswered set follow `viture-usb`. With the app's current `DisplayMode`
+  rules (from #126) an `OTHER` mode is left alone (no switch, nothing to restore); the backend can
+  restore one if Task 11 chooses to switch from it.
 - Calibration and filter (xrdome's own; the crate stops at raw samples): from open the backend
   reports `calibrating` until 5 s of device time pass with the glasses still (blocks of 250 ms; a
   block mean over 5 deg/s, 4 deg/s from the window's mean, a 2 degree tilt change, |a| off 1 g by
