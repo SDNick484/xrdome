@@ -1,6 +1,6 @@
 # Live window capture: design
 
-Status: draft, waiting for the owner's approval. No code has been written.
+Status: approved by the owner on 2026-12-25. Plan: `docs/superpowers/plans/2026-12-25-window-capture.md`.
 
 ## 1. Goal and why
 
