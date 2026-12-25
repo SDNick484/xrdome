@@ -1660,6 +1660,67 @@ static void window_size_and_eye_flags(void **state)
     assert_non_null(strstr(err, "--window-eye"));
 }
 
+static void capture_flag(void **state)
+{
+    (void)state;
+    char err[256] = "";
+    xrd_config c;
+    xrd_config_defaults(&c);
+    assert_string_equal(c.capture, "");
+    assert_false(c.capture_copy);
+
+    /* no file is needed, before and after a full load */
+    char *a1[] = {"xrdome", "--capture", "pick", NULL};
+    assert_int_equal(xrd_config_parse_args(&c, 3, a1, err, sizeof err), 0);
+    assert_string_equal(c.capture, "pick");
+    assert_string_equal(c.file, "");
+    assert_false(c.windowed);
+    assert_false(c.capture_copy);
+    assert_int_equal(xrd_config_load(&c, NULL, 3, a1, err, sizeof err), 0);
+    assert_string_equal(c.capture, "pick");
+    assert_string_equal(c.file, "");
+
+    /* a file as well is an error, on either side of the flag */
+    char *a2[] = {"xrdome", "--capture", "pick", "film.mp4", NULL};
+    char *a3[] = {"xrdome", "film.mp4", "--capture", "pick", NULL};
+    char **both[] = {a2, a3};
+    for (size_t i = 0; i < 2; i++) {
+        xrd_config_defaults(&c);
+        err[0] = '\0';
+        assert_int_equal(xrd_config_parse_args(&c, 4, both[i], err, sizeof err), -1);
+        assert_non_null(strstr(err, "--capture takes no input file"));
+    }
+
+    /* --windowed and --window-size are not --capture, and go with it */
+    xrd_config_defaults(&c);
+    char *a4[] = {"xrdome", "--windowed", "--window-size", "800x300", "a.mp4", NULL};
+    assert_int_equal(xrd_config_parse_args(&c, 5, a4, err, sizeof err), 0);
+    assert_true(c.windowed);
+    assert_int_equal(c.window_w, 800);
+    assert_int_equal(c.window_h, 300);
+    assert_string_equal(c.capture, "");
+    assert_string_equal(c.file, "a.mp4");
+    xrd_config_defaults(&c);
+    char *a5[] = {"xrdome", "--windowed", "--capture-copy", "--capture", "0x3a00007", NULL};
+    assert_int_equal(xrd_config_parse_args(&c, 5, a5, err, sizeof err), 0);
+    assert_true(c.windowed);
+    assert_true(c.capture_copy);
+    assert_string_equal(c.capture, "0x3a00007");
+
+    /* values that name no window */
+    char longest[400];
+    memset(longest, 'a', sizeof longest);
+    longest[sizeof longest - 1] = '\0';
+    char *bad[] = {"", "0xzz", longest};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        xrd_config_defaults(&c);
+        char *b[] = {"xrdome", "--capture", bad[i], NULL};
+        err[0] = '\0';
+        assert_int_equal(xrd_config_parse_args(&c, 3, b, err, sizeof err), -1);
+        assert_non_null(strstr(err, "--capture"));
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1736,6 +1797,7 @@ int main(void)
         cmocka_unit_test(sbs_switch_ini),
         cmocka_unit_test(hwdec_flag_and_ini),
         cmocka_unit_test(window_size_and_eye_flags),
+        cmocka_unit_test(capture_flag),
     };
     save_env(NULL);
     int failed = cmocka_run_group_tests(tests, NULL, NULL);

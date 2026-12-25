@@ -39,6 +39,17 @@ if is_windows
     win_deps += cc.find_library(l)
   endforeach
 endif
+# xrdome --capture (src/capture/): X11 through XCB, on Linux only. Elsewhere, and
+# without the libraries, capture_stub.c says why there is none.
+capture_opt = get_option('capture').require(host_machine.system() == 'linux',
+  error_message : 'window capture needs Linux with X11')
+capture_deps = []
+have_capture = true
+foreach m : ['xcb', 'xcb-composite', 'xcb-damage', 'xcb-xfixes', 'xcb-shm']
+  d = dependency(m, required : capture_opt)
+  have_capture = have_capture and d.found()
+  capture_deps += d
+endforeach
 py = find_program('python3')
 
 shaders_gen = custom_target('shaders_gen',
@@ -89,7 +100,23 @@ front_sources = files(
   'src/render/depthmap.c',
   'src/app/depthclient.c',
   'src/video/framesink.c',
+  'src/capture/rules.c',
 )
+
+capture_gen = []
+if have_capture
+  front_sources += files('src/capture/capture_x11.c', 'src/capture/capture_gl.c')
+  capture_gen = custom_target('capture_gen',
+    input : ['src/render/shaders/vr180.vert', 'src/capture/capture.frag'],
+    output : 'capture_gen.h',
+    command : [py, files('tools/embed_shaders.py'), '@OUTPUT@',
+               'CAPTURE_VERT=@INPUT0@', 'CAPTURE_FRAG=@INPUT1@'])
+  # epoxy/egl.h includes EGL's own headers
+  capture_deps += egl_dep.partial_dependency(compile_args : true, includes : true)
+else
+  front_sources += files('src/capture/capture_stub.c')
+  capture_deps = []
+endif
 
 # Test names: each entry NAME builds tests/test_NAME.c into test_NAME.
 test_names = [
@@ -126,6 +153,7 @@ test_names = [
   'pose_viture_usb',
   'xreal_proto',
   'pose_xreal_usb',
+  'capture_rules',
 ]
 # test_render and test_framesink_gl draw through a surfaceless Mesa EGL context.
 if not egl_dep.found()
@@ -152,9 +180,9 @@ xrdome_core_dep = declare_dependency(link_with : xrdome_core,
   include_directories : inc,
   dependencies : [m_dep, threads_dep, epoxy_dep, rt_dep, win_deps])
 
-xrdcore = static_library('xrdcore', front_sources, framesink_gen,
+xrdcore = static_library('xrdcore', front_sources, framesink_gen, capture_gen,
   include_directories : inc,
-  dependencies : [xrdome_core_dep, sdl2_dep, mpv_dep])
+  dependencies : [xrdome_core_dep, sdl2_dep, mpv_dep, capture_deps])
 
 # test_probe_run's stand-in for ffprobe: a program, so it runs on Windows too.
 fake_ffprobe = executable('fake_ffprobe', 'tests/fake_ffprobe.c')
@@ -212,7 +240,7 @@ xrdome_exe = executable('xrdome', xrdome_sources,
   include_directories : inc,
   link_with : xrdcore,
   dependencies : [xrdome_core_dep, m_dep, threads_dep, epoxy_dep, sdl2_dep, mpv_dep, rt_dep,
-                  win_deps],
+                  win_deps, capture_deps],
   win_subsystem : 'console',
   install : true)
 
@@ -262,6 +290,19 @@ test('smoke_depth_video', find_program('tests/smoke_depth_video.sh'),
   args : [xrdome_exe, files('tests/fake_depth_helper.py')],
   is_parallel : false,
   timeout : 300)
+
+# A live window under Xvfb: tests/capture_client.c is captured while it
+# paints, resizes, hides, closes, and is replaced. It clicks through XTEST.
+xtest_dep = dependency('xcb-xtest', required : false)
+if have_capture and xtest_dep.found()
+  capture_client = executable('capture_client', 'tests/capture_client.c',
+    include_directories : inc,
+    dependencies : [xrdome_core_dep, capture_deps, xtest_dep])
+  test('smoke_capture', find_program('tests/smoke_capture.sh'),
+    args : [xrdome_exe, capture_client, files('tests/fake_depth_helper.py')],
+    is_parallel : false,
+    timeout : 300)
+endif
 
 # xrdome-pose-viture: a separate MIT program that reads VITURE's SDK (never
 # linked: loaded at run time) and sends the pose to xrdome as OpenTrack UDP.

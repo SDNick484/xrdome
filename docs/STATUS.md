@@ -11,9 +11,9 @@ Plan: `docs/superpowers/plans/2026-11-11-xrdome.md` (Tasks 0-10 done; Task 10's 
 - Head tracking from XRLinuxDriver over OpenTrack UDP (port 4242); recenter keys; seek; audio.
 - Frame timing: 0.6% late frames with defaults (mpv profile `fast`, bicubic, 10-bit FBO + dither).
 - Options and keys: see `docs/usage.md`.
-- CI (GitHub Actions) builds with `-Dwerror=true` and runs the whole suite, failing if any of the seven
+- CI (GitHub Actions) builds with `-Dwerror=true` and runs the whole suite, failing if any of the eight
   Xvfb smoke tests (`smoke`, `smoke_tracking`, `smoke_sbs`, `smoke_photos`, `smoke_depth`,
-  `smoke_depth_serve`, `smoke_depth_video`) skips, in two jobs: Ubuntu 24.04 (mpv 0.37)
+  `smoke_depth_serve`, `smoke_depth_video`, `smoke_capture`) skips, in two jobs: Ubuntu 24.04 (mpv 0.37)
   and an `archlinux:latest` container (gcc 16.2.1, mpv 0.41 / libmpv 2.5.0, `sdl2-compat` 2.32.74 on
   SDL3, Mesa 26.2 on 2026-11-14). Arch's SDL adds `-D_GNU_SOURCE=1` to the cflags, and its
   `xvfb-run` (T2 SDE's copy of an old Debian script) sleeps 3 s per start, so `smoke` takes about 315 s there; that job
@@ -1726,6 +1726,39 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   format keys matched in the same way.
 - Owner's hardware step, **not yet run**: on the laptop, run the same film with `--timing-log`
   before and after this change, and compare the missed vsyncs.
+
+## Window capture Task 3: the capture source (issue #131, 2026-12-25)
+
+- Plan `docs/superpowers/plans/2026-12-25-window-capture.md` Task 3, spec 4, 5.2, and 5.3.
+  `xrdome --capture pick|TITLE|0xID` shows a live X11 window in place of a file, flat and mono
+  unless a flag says otherwise, and `D` gives it 3D as it does a film. Not in it yet: the pointer
+  in the picture, the global shortcuts, and keeping the focus (Task 4), and the user documentation
+  and packages (Task 5).
+- `src/capture/`: `rules.c` (pure decisions, tested on every platform), `capture_x11.c` (its own XCB
+  connection: choosing, events, following a replaced window), `capture_gl.c` (pixels), and
+  `capture_stub.c`, built instead with `-Dcapture=disabled`, without the XCB libraries, or on
+  another system than Linux. `import_pixmap` in `capture_gl.c` is the one function that knows the
+  direct import, for a variant from Task 1.
+- Two paths for the pixels: the window's pixmap as an EGLImage (`(egl)` in the start line), or a copy
+  through MIT-SHM (`(copy)`, after one warning; `--capture-copy` forces it). **The direct import has
+  never run**: software GL does not offer it, and neither CI nor the development machine has a
+  driver that does. Everything below used the copy.
+- The direct path waits for the X server only when the window gets a new pixmap. The copy waits for
+  the pixels of each changed frame, and not at all while the window is still.
+- Checked under Xvfb by `smoke_capture`: the picture the right way up; a window that painted once
+  before the start, one that is covered, half off the screen, or with an X border; resizes, also to
+  1x1 and back; hidden and shown; closed, replaced, and closed beside an older window of the same
+  class; titles that match none or two; a window gone before or during the start; 3D with the fake
+  helper, and few frames sent once the window is still; `pick` with a click, the right button, and
+  Escape.
+- Checked once by hand in an `archlinux:latest` container under Xvfb, with marco 1.29 (MATE's window
+  manager, `--composite`) and with openbox: choosing by title and by a click on the title bar,
+  minimising and restoring, starting while minimised, a replaced window, and refusing the desktop.
+- Owner's hardware steps, **not yet run**, on the laptop:
+  1. `xrdome --windowed --capture pick` on a game: the start line says `(egl)`, with no `copying
+     through the CPU` warning, and the game shows.
+  2. Look for tearing in it (Task 1, issue #129, measures this). If it tears, `import_pixmap` changes.
+  3. Make the game fullscreen and back, minimise and restore it, then quit it: xrdome exits 3 s later.
 
 ## Decisions
 - Architecture B: one C11 process, libmpv render API + own GL projection pass. meson, cmocka.

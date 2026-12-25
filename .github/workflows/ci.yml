@@ -30,6 +30,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc meson ninja-build pkg-config python3 \
             libmpv-dev libsdl2-dev libepoxy-dev libegl-dev libcmocka-dev \
+            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev \
+            libxcb-shm0-dev libxcb-xtest0-dev \
             libegl-mesa0 libgl1-mesa-dri libglx-mesa0 \
             ffmpeg xvfb xauth x11-xserver-utils
 
@@ -47,12 +49,12 @@ jobs:
         run: meson test -C build --print-errorlogs
 
       # meson reports a skipped test (exit 77) as non-failing, and a skipped
-      # smoke test proves nothing, so require all four to have really passed.
+      # smoke test proves nothing, so require all of them to have really passed.
       - name: Require the smoke tests to have run
         run: |
           python3 - <<'PY'
           import json, sys
-          want = {"smoke", "smoke_tracking", "smoke_sbs", "smoke_photos", "smoke_depth", "smoke_depth_serve", "smoke_depth_video"}
+          want = {"smoke", "smoke_tracking", "smoke_sbs", "smoke_photos", "smoke_depth", "smoke_depth_serve", "smoke_depth_video", "smoke_capture"}
           seen = {}
           with open("build/meson-logs/testlog.json") as f:
               for line in f:
@@ -89,7 +91,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             gcc meson ninja pkgconf python \
-            mpv sdl2-compat libepoxy mesa cmocka \
+            mpv sdl2-compat libepoxy mesa libxcb cmocka \
             ffmpeg xorg-server-xvfb xorg-xauth xorg-xrandr \
             diffutils ttf-dejavu
 
@@ -146,7 +148,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, sys
-          want = {"smoke", "smoke_tracking", "smoke_sbs", "smoke_photos", "smoke_depth", "smoke_depth_serve", "smoke_depth_video"}
+          want = {"smoke", "smoke_tracking", "smoke_sbs", "smoke_photos", "smoke_depth", "smoke_depth_serve", "smoke_depth_video", "smoke_capture"}
           seen = {}
           with open("build/meson-logs/testlog.json") as f:
               for line in f:
@@ -318,6 +320,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc meson ninja-build pkg-config python3 \
             libmpv-dev libsdl2-dev libepoxy-dev libegl-dev libcmocka-dev \
+            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev \
+            libxcb-shm0-dev libxcb-xtest0-dev \
             libegl-mesa0 libgl1-mesa-dri libglx-mesa0 \
             ffmpeg xvfb xauth x11-xserver-utils xz-utils
 
@@ -386,7 +390,7 @@ jobs:
           meson test -C build --print-errorlogs
           python3 - <<'PY'
           import json, sys
-          want = {"smoke", "smoke_tracking", "smoke_sbs", "smoke_photos", "smoke_depth", "smoke_depth_serve", "smoke_depth_video"}
+          want = {"smoke", "smoke_tracking", "smoke_sbs", "smoke_photos", "smoke_depth", "smoke_depth_serve", "smoke_depth_video", "smoke_capture"}
           seen = {}
           with open("build/meson-logs/testlog.json") as f:
               for line in f:

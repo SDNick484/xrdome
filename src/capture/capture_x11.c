@@ -1,0 +1,1102 @@
+/* --capture's X side: choosing the window, watching it, and following the one
+ * that replaces it. Pixels are capture_gl.c's, decisions rules.c's.
+ *
+ * Any window may vanish between two requests. So every request either has a
+ * reply that may be missing, or is checked, or fails into the event queue,
+ * where errors are dropped. */
+#include "capture/capture.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <xcb/composite.h>
+#include <xcb/damage.h>
+#include <xcb/xcb.h>
+#include <xcb/xcbext.h> /* xcb_poll_for_reply */
+
+#include "capture/capture_gl.h"
+#include "util/printf_attr.h"
+#include "util/timing.h"
+
+#define RESIZE_WAIT_NS 100000000ull /* a new pixmap with no damage is copied after this */
+#define RETRY_NS 250000000ull       /* between tries when a visible window has no pixmap */
+#define SCAN_NS 100000000ull        /* between looks for a replacement */
+#define GRAB_TRY_NS 1000000000ull   /* pick: how long another program's grab is waited for */
+#define MIN_SIZE 2                  /* a smaller window counts as hidden */
+#define MAX_WINDOWS 4096
+
+enum {
+    A_CLIENT_LIST, A_NET_NAME, A_PID, A_TYPE, A_TYPE_NORMAL, A_TYPE_DESKTOP, A_TYPE_DOCK,
+    A_TYPE_OTHER_FIRST, A_TYPE_OTHER_LAST = A_TYPE_OTHER_FIRST + 10, A_WM_STATE, A_COUNT
+};
+static const char *const atom_names[A_COUNT] = {
+    "_NET_CLIENT_LIST", "_NET_WM_NAME", "_NET_WM_PID", "_NET_WM_WINDOW_TYPE",
+    "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK",
+    "_NET_WM_WINDOW_TYPE_TOOLBAR", "_NET_WM_WINDOW_TYPE_MENU", "_NET_WM_WINDOW_TYPE_UTILITY",
+    "_NET_WM_WINDOW_TYPE_SPLASH", "_NET_WM_WINDOW_TYPE_DIALOG",
+    "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+    "_NET_WM_WINDOW_TYPE_TOOLTIP", "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+    "_NET_WM_WINDOW_TYPE_COMBO", "_NET_WM_WINDOW_TYPE_DND", "WM_STATE",
+};
+
+typedef struct {
+    xrd_cap_win w;
+    bool exists;
+    bool refused; /* the desktop, a panel, or xrdome's own */
+    bool input_only;
+    int border;
+} win_info;
+
+typedef struct {
+    uint32_t id;
+    uint64_t opened_ns; /* 0: already there when xrdome started */
+} seen_win;
+
+struct xrd_capture {
+    xcb_connection_t *x;
+    xcb_window_t root;
+    uint8_t damage_event;
+    xcb_atom_t atom[A_COUNT];
+
+    /* the windows open now, to know which one is new */
+    seen_win *seen;
+    size_t seen_n;
+    bool have_wm;       /* the last scan found _NET_CLIENT_LIST */
+    bool list_dirty;    /* the list has changed since */
+    uint64_t scan_ns;
+
+    /* the captured window; after it has closed, what it was */
+    xrd_cap_win win;
+    int border;
+    bool mapped;
+    xcb_damage_damage_t damage;
+    xrd_cap_state state;
+    uint64_t gone_ns;
+
+    /* its pixels */
+    xrd_cap_gl *gl;     /* NULL until xrd_capture_start */
+    bool need_attach;   /* its pixmap is not, or no longer, the one attached */
+    uint64_t retry_ns;  /* no new try to attach before this */
+    bool attached;
+    bool copied_once;
+    bool damaged;       /* changed since the last copy */
+    uint64_t wait_ns;   /* a new pixmap has waited for damage since then; 0: none waits */
+    bool confirming;    /* direct import: confirm answers once the server has seen the last
+                           damage subtract */
+    xcb_get_input_focus_cookie_t confirm;
+
+    xrd_cap_settle settle;
+    unsigned long serial;
+    char err[256];
+};
+
+/* ---- asking the server ---------------------------------------------------------- */
+
+static bool ok_void(xcb_connection_t *x, xcb_void_cookie_t ck)
+{
+    xcb_generic_error_t *e = xcb_request_check(x, ck);
+    bool ok = !e && !xcb_connection_has_error(x);
+    free(e);
+    return ok;
+}
+
+static bool intern_atoms(xrd_capture *c)
+{
+    xcb_intern_atom_cookie_t ck[A_COUNT];
+    for (int i = 0; i < A_COUNT; i++)
+        ck[i] = xcb_intern_atom(c->x, 0, (uint16_t)strlen(atom_names[i]), atom_names[i]);
+    bool ok = true;
+    for (int i = 0; i < A_COUNT; i++) {
+        xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c->x, ck[i], NULL);
+        c->atom[i] = r ? r->atom : XCB_ATOM_NONE;
+        ok = ok && r;
+        free(r);
+    }
+    return ok;
+}
+
+static xcb_get_property_cookie_t ask_prop(xrd_capture *c, xcb_window_t w, xcb_atom_t a,
+                                          uint32_t longs)
+{
+    return xcb_get_property(c->x, 0, w, a, XCB_GET_PROPERTY_TYPE_ANY, 0, longs);
+}
+
+/* A text property as a string: n < size bytes, always ended with a 0. */
+static size_t prop_text(const xcb_get_property_reply_t *r, char *buf, size_t size)
+{
+    size_t n = 0;
+    if (r && r->format == 8) {
+        n = (size_t)xcb_get_property_value_length(r);
+        if (n > size - 1)
+            n = size - 1;
+        memcpy(buf, xcb_get_property_value(r), n);
+    }
+    buf[n] = '\0';
+    return n;
+}
+
+/* The title: _NET_WM_NAME (UTF-8), else WM_NAME, whose STRING type is Latin-1. */
+static void read_title(const xcb_get_property_reply_t *net, const xcb_get_property_reply_t *old,
+                       char out[256])
+{
+    char raw[256];
+    if (prop_text(net, out, 256) == 0 && prop_text(old, raw, sizeof raw) > 0) {
+        size_t n = 0;
+        for (const unsigned char *s = (unsigned char *)raw; *s && n + 2 < 256; s++) {
+            if (*s >= 0x80 && old->type == XCB_ATOM_STRING) {
+                out[n++] = (char)(0xc0 | *s >> 6);
+                out[n++] = (char)(0x80 | (*s & 0x3f));
+            } else {
+                out[n++] = (char)*s;
+            }
+        }
+        out[n] = '\0';
+    }
+    xrd_cap_title_clean(out);
+}
+
+/* WM_CLASS is two strings, each ended with a 0: "instance.class". */
+static void read_class(const xcb_get_property_reply_t *r, char out[128])
+{
+    size_t n = prop_text(r, out, 128);
+    while (n > 0 && out[n - 1] == '\0')
+        n--;
+    for (size_t i = 0; i < n; i++)
+        if (out[i] == '\0')
+            out[i] = '.';
+}
+
+static uint32_t prop_u32(const xcb_get_property_reply_t *r)
+{
+    if (!r || r->format != 32 || xcb_get_property_value_length(r) < 4)
+        return 0;
+    uint32_t v;
+    memcpy(&v, xcb_get_property_value(r), sizeof v);
+    return v;
+}
+
+/* What the windows are, asked in one go. A window that has gone meanwhile has
+ * exists false. */
+static bool read_windows(xrd_capture *c, const uint32_t *ids, size_t n, win_info *out)
+{
+    typedef struct {
+        xcb_get_window_attributes_cookie_t attr;
+        xcb_get_geometry_cookie_t geom;
+        xcb_get_property_cookie_t name, old_name, cls, pid, type, transient;
+    } asked;
+    memset(out, 0, n * sizeof *out);
+    asked *q = malloc((n ? n : 1) * sizeof *q);
+    if (!q)
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        q[i].attr = xcb_get_window_attributes(c->x, ids[i]);
+        q[i].geom = xcb_get_geometry(c->x, ids[i]);
+        q[i].name = ask_prop(c, ids[i], c->atom[A_NET_NAME], 64);
+        q[i].old_name = ask_prop(c, ids[i], XCB_ATOM_WM_NAME, 64);
+        q[i].cls = ask_prop(c, ids[i], XCB_ATOM_WM_CLASS, 64);
+        q[i].pid = ask_prop(c, ids[i], c->atom[A_PID], 1);
+        q[i].type = ask_prop(c, ids[i], c->atom[A_TYPE], 16);
+        q[i].transient = ask_prop(c, ids[i], XCB_ATOM_WM_TRANSIENT_FOR, 1);
+    }
+    for (size_t i = 0; i < n; i++) {
+        win_info *o = &out[i];
+        xcb_get_window_attributes_reply_t *a = xcb_get_window_attributes_reply(c->x, q[i].attr, NULL);
+        xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c->x, q[i].geom, NULL);
+        xcb_get_property_reply_t *name = xcb_get_property_reply(c->x, q[i].name, NULL);
+        xcb_get_property_reply_t *old = xcb_get_property_reply(c->x, q[i].old_name, NULL);
+        xcb_get_property_reply_t *cls = xcb_get_property_reply(c->x, q[i].cls, NULL);
+        xcb_get_property_reply_t *pid = xcb_get_property_reply(c->x, q[i].pid, NULL);
+        xcb_get_property_reply_t *type = xcb_get_property_reply(c->x, q[i].type, NULL);
+        xcb_get_property_reply_t *tr = xcb_get_property_reply(c->x, q[i].transient, NULL);
+        o->w.id = ids[i];
+        o->exists = a && g;
+        if (o->exists) {
+            o->w.w = g->width;
+            o->w.h = g->height;
+            o->border = g->border_width;
+            o->input_only = a->_class == XCB_WINDOW_CLASS_INPUT_ONLY;
+            o->w.visible = a->map_state == XCB_MAP_STATE_VIEWABLE;
+            o->w.pid = prop_u32(pid);
+            read_title(name, old, o->w.title);
+            read_class(cls, o->w.wm_class);
+            /* the first type known decides; none: normal, or a dialog when it
+             * belongs to another window */
+            bool normal = prop_u32(tr) == 0;
+            const xcb_atom_t *t = type && type->format == 32 ? xcb_get_property_value(type) : NULL;
+            int tn = t ? xcb_get_property_value_length(type) / 4 : 0;
+            for (int k = 0; k < tn; k++) {
+                int at = A_TYPE_NORMAL;
+                while (at <= A_TYPE_OTHER_LAST && c->atom[at] != t[k])
+                    at++;
+                if (at > A_TYPE_OTHER_LAST)
+                    continue;
+                normal = at == A_TYPE_NORMAL;
+                o->refused = at == A_TYPE_DESKTOP || at == A_TYPE_DOCK;
+                break;
+            }
+            if (o->w.id == c->root || (o->w.pid != 0 && o->w.pid == (uint32_t)getpid()))
+                o->refused = true;
+            o->w.normal = normal && !o->refused && !o->input_only && !a->override_redirect;
+        }
+        free(a);
+        free(g);
+        free(name);
+        free(old);
+        free(cls);
+        free(pid);
+        free(type);
+        free(tr);
+    }
+    free(q);
+    return true;
+}
+
+/* ---- the windows that are open -------------------------------------------------- */
+
+static uint32_t *copy_ids(const void *ids, size_t n, size_t *out_n)
+{
+    if (n > MAX_WINDOWS)
+        n = MAX_WINDOWS;
+    uint32_t *v = malloc((n ? n : 1) * sizeof *v);
+    if (v && n)
+        memcpy(v, ids, n * sizeof *v);
+    *out_n = v ? n : 0;
+    return v;
+}
+
+static uint32_t *children(xrd_capture *c, xcb_window_t w, size_t *n)
+{
+    xcb_query_tree_reply_t *t = xcb_query_tree_reply(c->x, xcb_query_tree(c->x, w), NULL);
+    uint32_t *v = copy_ids(t ? xcb_query_tree_children(t) : NULL,
+                           t ? (size_t)xcb_query_tree_children_length(t) : 0, n);
+    free(t);
+    return v;
+}
+
+/* The windows the window manager lists, or without one the root's mapped
+ * children that have a name. NULL without memory. */
+static uint32_t *list_windows(xrd_capture *c, size_t *n)
+{
+    xcb_get_property_reply_t *r = xcb_get_property_reply(
+        c->x, ask_prop(c, c->root, c->atom[A_CLIENT_LIST], MAX_WINDOWS), NULL);
+    c->have_wm = r && r->type == XCB_ATOM_WINDOW && r->format == 32;
+    if (c->have_wm) {
+        uint32_t *v = copy_ids(xcb_get_property_value(r),
+                               (size_t)xcb_get_property_value_length(r) / 4, n);
+        free(r);
+        return v;
+    }
+    free(r);
+    uint32_t *v = children(c, c->root, n);
+    win_info *info = malloc((*n ? *n : 1) * sizeof *info);
+    if (!v || !info || !read_windows(c, v, *n, info)) {
+        free(v);
+        free(info);
+        *n = 0;
+        return NULL;
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < *n; i++)
+        if (info[i].exists && info[i].w.visible && info[i].w.title[0])
+            v[kept++] = v[i];
+    free(info);
+    *n = kept;
+    return v;
+}
+
+/* Brings c->seen up to date. A window that was not there before opened now;
+ * one that has left the list is forgotten, because X gives ids out again. */
+static void scan(xrd_capture *c, uint64_t opened_ns)
+{
+    c->list_dirty = false;
+    c->scan_ns = xrd_now_ns();
+    size_t n;
+    uint32_t *ids = list_windows(c, &n);
+    seen_win *now = malloc((n ? n : 1) * sizeof *now);
+    if (ids && now) {
+        for (size_t i = 0; i < n; i++) {
+            now[i] = (seen_win){.id = ids[i], .opened_ns = opened_ns};
+            for (size_t k = 0; k < c->seen_n; k++)
+                if (c->seen[k].id == ids[i])
+                    now[i].opened_ns = c->seen[k].opened_ns;
+        }
+        free(c->seen);
+        c->seen = now;
+        c->seen_n = n;
+        now = NULL;
+    }
+    free(now);
+    free(ids);
+}
+
+static void forget(xrd_capture *c, uint32_t id)
+{
+    for (size_t i = 0; i < c->seen_n; i++)
+        if (c->seen[i].id == id)
+            c->seen[i--] = c->seen[--c->seen_n];
+}
+
+/* What the seen windows are, or with only_new those that opened since the
+ * start; *n of them. NULL without memory. */
+static win_info *read_seen(xrd_capture *c, bool only_new, size_t *n)
+{
+    seen_win *pick = malloc((c->seen_n ? c->seen_n : 1) * sizeof *pick);
+    uint32_t *ids = malloc((c->seen_n ? c->seen_n : 1) * sizeof *ids);
+    win_info *info = malloc((c->seen_n ? c->seen_n : 1) * sizeof *info);
+    *n = 0;
+    bool ok = pick && ids && info;
+    for (size_t i = 0; ok && i < c->seen_n; i++) {
+        if (only_new && c->seen[i].opened_ns == 0)
+            continue;
+        pick[*n] = c->seen[i];
+        ids[(*n)++] = c->seen[i].id;
+    }
+    ok = ok && read_windows(c, ids, *n, info);
+    for (size_t i = 0; ok && i < *n; i++)
+        info[i].w.opened_ns = pick[i].opened_ns;
+    free(pick);
+    free(ids);
+    if (!ok) {
+        free(info);
+        return NULL;
+    }
+    return info;
+}
+
+/* ---- choosing ------------------------------------------------------------------- */
+
+typedef struct {
+    char *buf;
+    size_t len, at;
+    bool full;
+} text;
+
+XRD_PRINTF(2, 3)
+static void put(text *t, const char *fmt, ...) /* all of it, or nothing and full */
+{
+    if (t->full || t->at >= t->len)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(t->buf + t->at, t->len - t->at, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= t->len - t->at) {
+        t->buf[t->at] = '\0';
+        t->full = true;
+        return;
+    }
+    t->at += (size_t)n;
+}
+
+/* The one window whose title contains want. */
+static bool choose_title(xrd_capture *c, const char *want, win_info *out, char *err, size_t errlen)
+{
+    size_t n;
+    win_info *info = read_seen(c, false, &n);
+    if (!info) {
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    size_t open = 0, matches = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!info[i].exists || info[i].refused || info[i].input_only)
+            continue;
+        info[open++] = info[i];
+        if (xrd_cap_title_matches(info[i].w.title, want)) {
+            *out = info[i];
+            matches++;
+        }
+    }
+    if (matches != 1) {
+        char shown[256];
+        snprintf(shown, sizeof shown, "%s", want);
+        xrd_cap_title_clean(shown);
+        text t = {.buf = err, .len = errlen};
+        if (matches == 0)
+            put(&t, "--capture: no window has \"%s\" in its title%s", shown,
+                open ? "; these are open:" : ", and no other is open");
+        else
+            put(&t, "--capture: %zu windows have \"%s\" in their titles; give one of these ids:",
+                matches, shown);
+        for (size_t i = 0; i < open; i++)
+            if (matches == 0 || xrd_cap_title_matches(info[i].w.title, want))
+                put(&t, "\n  0x%x \"%s\"", (unsigned)info[i].w.id, info[i].w.title);
+    }
+    free(info);
+    return matches == 1;
+}
+
+/* The application's window under a top-level one, which with a window manager
+ * is its frame: the nearest that carries WM_STATE, else top itself. */
+static xcb_window_t client_of(xrd_capture *c, xcb_window_t top)
+{
+    size_t n = 1;
+    uint32_t *level = copy_ids(&top, 1, &n);
+    xcb_window_t found = XCB_NONE;
+    for (int depth = 0; depth < 5 && level && n > 0 && !found; depth++) {
+        size_t next_n = 0;
+        uint32_t *next = NULL;
+        for (size_t i = 0; i < n && !found; i++) {
+            xcb_get_property_reply_t *r =
+                xcb_get_property_reply(c->x, ask_prop(c, level[i], c->atom[A_WM_STATE], 1), NULL);
+            if (r && r->type != XCB_ATOM_NONE)
+                found = level[i];
+            free(r);
+        }
+        for (size_t i = 0; i < n && !found && next_n < MAX_WINDOWS; i++) {
+            size_t kn;
+            uint32_t *kids = children(c, level[i], &kn);
+            uint32_t *more = kids ? realloc(next, (next_n + kn + 1) * sizeof *next) : NULL;
+            if (more) {
+                next = more;
+                memcpy(next + next_n, kids, kn * sizeof *kids);
+                next_n += kn;
+            }
+            free(kids);
+        }
+        free(level);
+        level = next;
+        n = next_n;
+    }
+    free(level);
+    return found ? found : top;
+}
+
+/* The key codes that give Escape, at most max. */
+static int escape_codes(xrd_capture *c, xcb_keycode_t *out, int max)
+{
+    const xcb_setup_t *s = xcb_get_setup(c->x);
+    xcb_get_keyboard_mapping_reply_t *m = xcb_get_keyboard_mapping_reply(
+        c->x,
+        xcb_get_keyboard_mapping(c->x, s->min_keycode,
+                                 (uint8_t)(s->max_keycode - s->min_keycode + 1)),
+        NULL);
+    int n = 0;
+    if (m && m->keysyms_per_keycode > 0) {
+        const xcb_keysym_t *sym = xcb_get_keyboard_mapping_keysyms(m);
+        int codes = xcb_get_keyboard_mapping_keysyms_length(m) / m->keysyms_per_keycode;
+        for (int i = 0; i < codes && n < max; i++)
+            if (sym[i * m->keysyms_per_keycode] == 0xff1b)
+                out[n++] = (xcb_keycode_t)(s->min_keycode + i);
+    }
+    free(m);
+    return n;
+}
+
+static xcb_cursor_t crosshair(xrd_capture *c)
+{
+    xcb_font_t font = xcb_generate_id(c->x);
+    if (!ok_void(c->x, xcb_open_font_checked(c->x, font, 6, "cursor")))
+        return XCB_NONE;
+    xcb_cursor_t cur = xcb_generate_id(c->x);
+    if (!ok_void(c->x, xcb_create_glyph_cursor_checked(c->x, cur, font, font, 34, 35, 0, 0, 0,
+                                                       0xffff, 0xffff, 0xffff)))
+        cur = XCB_NONE;
+    xcb_close_font(c->x, font);
+    return cur;
+}
+
+static bool grab_pointer(xrd_capture *c, xcb_cursor_t cur)
+{
+    uint64_t t0 = xrd_now_ns();
+    for (;;) {
+        xcb_grab_pointer_reply_t *r = xcb_grab_pointer_reply(
+            c->x,
+            xcb_grab_pointer(c->x, 0, c->root,
+                             XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE,
+                             XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_NONE, cur,
+                             XCB_CURRENT_TIME),
+            NULL);
+        bool ok = r && r->status == XCB_GRAB_STATUS_SUCCESS;
+        free(r);
+        if (ok || xcb_connection_has_error(c->x) || xrd_now_ns() - t0 > GRAB_TRY_NS)
+            return ok;
+        xrd_sleep_ns(50000000ull); /* a menu or a shortcut may hold it for a moment */
+    }
+}
+
+/* Waits for a click. The keyboard is not grabbed, only Escape, so that Ctrl+C
+ * in the terminal still works. Whatever the way out, both grabs are given
+ * back; when xrdome dies here the X server does that. */
+static bool choose_click(xrd_capture *c, xcb_window_t *out, char *err, size_t errlen)
+{
+    xcb_cursor_t cur = crosshair(c);
+    if (!grab_pointer(c, cur)) {
+        snprintf(err, errlen, "--capture pick: another program holds the pointer");
+        return false;
+    }
+    xcb_keycode_t esc[4];
+    int esc_n = escape_codes(c, esc, 4);
+    for (int i = 0; i < esc_n; i++)
+        xcb_grab_key(c->x, 0, c->root, XCB_MOD_MASK_ANY, esc[i], XCB_GRAB_MODE_ASYNC,
+                     XCB_GRAB_MODE_ASYNC);
+    fprintf(stderr, "capture: click the window to show (right button or Escape cancels)\n");
+    xcb_flush(c->x);
+
+    xcb_window_t top = XCB_NONE;
+    bool pressed = false, chosen = false, cancelled = false;
+    while (!chosen && !cancelled) {
+        xcb_generic_event_t *ev = xcb_wait_for_event(c->x);
+        if (!ev)
+            break; /* the connection is lost */
+        const xcb_button_press_event_t *b = (const xcb_button_press_event_t *)ev;
+        switch (ev->response_type) { /* events sent by programs have bit 7 set */
+        case XCB_BUTTON_PRESS:
+            if (b->detail == XCB_BUTTON_INDEX_1 && !pressed) {
+                pressed = true;
+                top = b->child;
+            } else if (b->detail == XCB_BUTTON_INDEX_3) {
+                cancelled = true;
+            }
+            break;
+        case XCB_BUTTON_RELEASE: /* waited for, so that the window does not get it */
+            chosen = pressed && b->detail == XCB_BUTTON_INDEX_1;
+            break;
+        case XCB_KEY_PRESS:
+            cancelled = true;
+            break;
+        case XCB_PROPERTY_NOTIFY:
+        case XCB_CREATE_NOTIFY:
+        case XCB_DESTROY_NOTIFY:
+        case XCB_MAP_NOTIFY:
+        case XCB_UNMAP_NOTIFY:
+            c->list_dirty = true;
+            break;
+        default:
+            break;
+        }
+        free(ev);
+    }
+    for (int i = 0; i < esc_n; i++)
+        xcb_ungrab_key(c->x, esc[i], c->root, XCB_MOD_MASK_ANY);
+    xcb_ungrab_keyboard(c->x, XCB_CURRENT_TIME); /* a held Escape still has its grab */
+    xcb_ungrab_pointer(c->x, XCB_CURRENT_TIME);
+    if (cur)
+        xcb_free_cursor(c->x, cur);
+    xcb_flush(c->x);
+    if (!chosen) {
+        snprintf(err, errlen, cancelled ? "--capture pick: cancelled"
+                                        : "--capture pick: lost the connection to the X server");
+        return false;
+    }
+    *out = top ? client_of(c, top) : c->root;
+    return true;
+}
+
+static bool choose(xrd_capture *c, const xrd_cap_spec *spec, win_info *out, char *err,
+                   size_t errlen)
+{
+    if (spec->kind == XRD_CAP_TITLE)
+        return choose_title(c, spec->title, out, err, errlen);
+    xcb_window_t id = spec->id;
+    if (spec->kind == XRD_CAP_PICK && !choose_click(c, &id, err, errlen))
+        return false;
+    if (!read_windows(c, &id, 1, out)) {
+        snprintf(err, errlen, "out of memory");
+        return false;
+    }
+    if (!out->exists)
+        snprintf(err, errlen, "--capture: there is no window 0x%x", (unsigned)id);
+    else if (out->refused)
+        snprintf(err, errlen, "--capture: 0x%x is the desktop, a panel, or xrdome itself; choose an "
+                              "application's window", (unsigned)id);
+    else if (out->input_only)
+        snprintf(err, errlen, "--capture: window 0x%x has no picture", (unsigned)id);
+    else
+        return true;
+    return false;
+}
+
+/* ---- the captured window -------------------------------------------------------- */
+
+/* Starts to watch w, which becomes the captured window. False, with nothing
+ * changed but requests that failed, when it has gone or cannot be captured. */
+static bool watch(xrd_capture *c, const xrd_cap_win *w)
+{
+    /* Events first: what changes from here on is noticed, and what is read
+     * after them cannot be older. */
+    uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_VISIBILITY_CHANGE;
+    xcb_damage_damage_t damage = xcb_generate_id(c->x);
+    xcb_void_cookie_t ev =
+        xcb_change_window_attributes_checked(c->x, w->id, XCB_CW_EVENT_MASK, &mask);
+    xcb_void_cookie_t red =
+        xcb_composite_redirect_window_checked(c->x, w->id, XCB_COMPOSITE_REDIRECT_AUTOMATIC);
+    xcb_void_cookie_t dmg =
+        xcb_damage_create_checked(c->x, damage, w->id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
+    xcb_get_window_attributes_cookie_t ac = xcb_get_window_attributes(c->x, w->id);
+    xcb_get_geometry_cookie_t gc = xcb_get_geometry(c->x, w->id);
+    bool ev_ok = ok_void(c->x, ev), red_ok = ok_void(c->x, red), dmg_ok = ok_void(c->x, dmg);
+    xcb_get_window_attributes_reply_t *a = xcb_get_window_attributes_reply(c->x, ac, NULL);
+    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c->x, gc, NULL);
+    bool ok = ev_ok && red_ok && dmg_ok && a && g;
+    if (ok) {
+        c->win = *w;
+        c->win.w = g->width;
+        c->win.h = g->height;
+        c->border = g->border_width;
+        c->mapped = a->map_state == XCB_MAP_STATE_VIEWABLE;
+        c->damage = damage;
+        c->damaged = false;
+    } else {
+        uint32_t none = 0;
+        if (dmg_ok)
+            xcb_damage_destroy(c->x, damage);
+        if (red_ok)
+            xcb_composite_unredirect_window(c->x, w->id, XCB_COMPOSITE_REDIRECT_AUTOMATIC);
+        if (ev_ok)
+            xcb_change_window_attributes(c->x, w->id, XCB_CW_EVENT_MASK, &none);
+    }
+    free(a);
+    free(g);
+    return ok;
+}
+
+static void detach(xrd_capture *c)
+{
+    if (c->gl)
+        xrd_cap_gl_detach(c->gl);
+    c->attached = c->need_attach = false;
+    c->wait_ns = 0;
+}
+
+/* The window has another pixmap: it is attached before the next copy. What was
+ * drawn into the old one no longer counts; its damage is cleared, so that the
+ * first drawing into the new one is reported. */
+static void new_pixmap(xrd_capture *c, uint64_t now)
+{
+    c->need_attach = true;
+    c->retry_ns = 0;
+    if (!c->wait_ns)
+        c->wait_ns = now;
+    if (c->damaged)
+        xcb_damage_subtract(c->x, c->damage, XCB_NONE, XCB_NONE);
+    c->damaged = false;
+}
+
+/* After the window's size or mapping changed. */
+static void update_state(xrd_capture *c, bool pixmap_changed, uint64_t now)
+{
+    bool visible = c->mapped && c->win.w >= MIN_SIZE && c->win.h >= MIN_SIZE;
+    xrd_cap_state was = c->state;
+    c->state = xrd_cap_next(was, visible ? XRD_CAP_EV_SHOWN : XRD_CAP_EV_HIDDEN, c->gone_ns, now);
+    if (c->state == XRD_CAP_LIVE && (was != XRD_CAP_LIVE || pixmap_changed))
+        new_pixmap(c, now);
+    else if (c->state == XRD_CAP_HIDDEN && was != XRD_CAP_HIDDEN)
+        detach(c);
+}
+
+static void handle_event(xrd_capture *c, const xcb_generic_event_t *ev, uint64_t now)
+{
+    /* 0 is an error of a request whose window went away; bit 7 marks an event
+     * that a program sent, not the server */
+    if (ev->response_type == 0 || (ev->response_type & 0x80))
+        return;
+    const bool live = c->state == XRD_CAP_LIVE || c->state == XRD_CAP_HIDDEN;
+    if (ev->response_type == c->damage_event) {
+        const xcb_damage_notify_event_t *d = (const void *)ev;
+        if (live && d->damage == c->damage)
+            c->damaged = true;
+        return;
+    }
+    switch (ev->response_type) {
+    case XCB_CONFIGURE_NOTIFY: {
+        const xcb_configure_notify_event_t *e = (const void *)ev;
+        if (!live || e->event != c->win.id || e->window != c->win.id)
+            break;
+        if (e->width == c->win.w && e->height == c->win.h && e->border_width == c->border)
+            break; /* only moved */
+        c->win.w = e->width;
+        c->win.h = e->height;
+        c->border = e->border_width;
+        update_state(c, true, now);
+        break;
+    }
+    case XCB_MAP_NOTIFY: {
+        const xcb_map_notify_event_t *e = (const void *)ev;
+        c->list_dirty = c->list_dirty || (e->event == c->root && !c->have_wm);
+        if (live && e->event == c->win.id && e->window == c->win.id) {
+            c->mapped = true;
+            update_state(c, true, now);
+        }
+        break;
+    }
+    case XCB_VISIBILITY_NOTIFY: {
+        /* Also when only the window manager's frame was mapped again, which
+         * gives this window no MapNotify but a new pixmap. */
+        const xcb_visibility_notify_event_t *e = (const void *)ev;
+        if (live && e->window == c->win.id) {
+            c->mapped = true;
+            update_state(c, true, now);
+        }
+        break;
+    }
+    case XCB_UNMAP_NOTIFY: {
+        const xcb_unmap_notify_event_t *e = (const void *)ev;
+        c->list_dirty = c->list_dirty || (e->event == c->root && !c->have_wm);
+        if (live && e->event == c->win.id && e->window == c->win.id) {
+            c->mapped = false;
+            update_state(c, true, now);
+        }
+        break;
+    }
+    case XCB_DESTROY_NOTIFY: {
+        const xcb_destroy_notify_event_t *e = (const void *)ev;
+        c->list_dirty = c->list_dirty || (e->event == c->root && !c->have_wm);
+        if (live && e->event == c->win.id && e->window == c->win.id) {
+            c->state = xrd_cap_next(c->state, XRD_CAP_EV_CLOSED, now, now);
+            c->gone_ns = now;
+            forget(c, c->win.id); /* a new window may get the same id */
+            detach(c);
+            c->list_dirty = true;
+            c->damaged = false;
+            fprintf(stderr, "capture: the window closed; waiting for the application to open "
+                            "another\n");
+        }
+        break;
+    }
+    case XCB_PROPERTY_NOTIFY: {
+        const xcb_property_notify_event_t *e = (const void *)ev;
+        if (e->window == c->root && e->atom == c->atom[A_CLIENT_LIST])
+            c->list_dirty = true;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void handle_events(xrd_capture *c)
+{
+    uint64_t now = xrd_now_ns();
+    for (xcb_generic_event_t *ev; (ev = xcb_poll_for_event(c->x)); free(ev))
+        handle_event(c, ev, now);
+}
+
+/* The captured window has closed: takes the one that replaces it, if any. */
+static void look_for_replacement(xrd_capture *c, uint64_t now)
+{
+    size_t n;
+    win_info *info = read_seen(c, true, &n); /* the head tracking goes on: ask little */
+    xrd_cap_win *w = malloc((n ? n : 1) * sizeof *w);
+    int i = -1;
+    if (info && w) {
+        for (size_t k = 0; k < n; k++) {
+            w[k] = info[k].w;
+            w[k].visible = w[k].visible && w[k].w >= MIN_SIZE && w[k].h >= MIN_SIZE;
+        }
+        i = xrd_cap_follow(w, n, &c->win, c->gone_ns);
+    }
+    if (i >= 0 && watch(c, &w[i])) {
+        c->state = xrd_cap_next(c->state, XRD_CAP_EV_FOLLOWED, c->gone_ns, now);
+        new_pixmap(c, now);
+        update_state(c, false, now); /* it may have been hidden since */
+        fprintf(stderr, "capture: the window was replaced; now 0x%x \"%s\" %dx%d\n",
+                (unsigned)c->win.id, c->win.title, c->win.w, c->win.h);
+    }
+    free(w);
+    free(info);
+}
+
+/* Names the window's pixmap and attaches it. Returns 1, or 0 when the window
+ * is not there to be named right now, or -1 with the reason in c->err. */
+static int attach(xrd_capture *c)
+{
+    xcb_pixmap_t id = xcb_generate_id(c->x);
+    xcb_void_cookie_t name = xcb_composite_name_window_pixmap_checked(c->x, c->win.id, id);
+    xcb_get_geometry_cookie_t gc = xcb_get_geometry(c->x, id);
+    bool named = ok_void(c->x, name);
+    /* The size is the pixmap's own: the window may already have another. */
+    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c->x, gc, NULL);
+    int rc = 0;
+    if (named && g) {
+        xrd_cap_pixmap p = {.id = id, .x = c->border, .y = c->border,
+                            .w = g->width - 2 * c->border, .h = g->height - 2 * c->border,
+                            .depth = g->depth};
+        if (p.w >= MIN_SIZE && p.h >= MIN_SIZE) {
+            rc = xrd_cap_gl_attach(c->gl, &p, c->err, sizeof c->err) == 0 ? 1 : -1;
+            named = false; /* its own now */
+        }
+    }
+    if (named)
+        xcb_free_pixmap(c->x, id);
+    free(g);
+    return rc;
+}
+
+/* attach, when it is due. Returns -1 with the reason in c->err, else 0. */
+static int attach_if_needed(xrd_capture *c, uint64_t now)
+{
+    if (!c->need_attach || now < c->retry_ns)
+        return 0;
+    int rc = attach(c);
+    c->attached = rc > 0;
+    c->need_attach = rc <= 0;
+    c->retry_ns = now + RETRY_NS;
+    return rc < 0 ? -1 : 0;
+}
+
+/* Draws the window into the picture when it changed. Returns 1 when it did,
+ * 0 when there was nothing to do, -1 with the reason in c->err. */
+static int refresh(xrd_capture *c, uint64_t now)
+{
+    if (attach_if_needed(c, now) != 0)
+        return -1;
+    /* The direct import draws what the pixmap holds when the GPU gets there,
+     * which may be before the server has seen the subtract below. A change in
+     * between is then neither in the picture nor reported. So once the server
+     * answers, the picture is drawn once more; nothing waits for that. */
+    bool again = false;
+    if (c->confirming) {
+        void *reply = NULL;
+        xcb_generic_error_t *e = NULL;
+        if (xcb_poll_for_reply(c->x, c->confirm.sequence, &reply, &e)) {
+            free(reply);
+            free(e);
+            c->confirming = false;
+            again = true;
+        }
+    }
+    if (!c->attached || c->need_attach)
+        return 0;
+    /* A new pixmap is mostly empty until the application has drawn: the old
+     * picture stays for a moment. At the start there is none to keep. */
+    bool waited = c->wait_ns && now - c->wait_ns >= RESIZE_WAIT_NS;
+    bool changed = c->damaged || waited || !c->copied_once;
+    if (!changed && (!again || c->wait_ns))
+        return 0;
+    if (changed) {
+        /* before the copy, so that a change during it is reported again */
+        xcb_damage_subtract(c->x, c->damage, XCB_NONE, XCB_NONE);
+        if (xrd_cap_gl_direct(c->gl)) {
+            if (c->confirming)
+                xcb_discard_reply(c->x, c->confirm.sequence);
+            c->confirm = xcb_get_input_focus(c->x);
+            c->confirming = true;
+        }
+        xcb_flush(c->x);
+        c->damaged = false;
+        c->wait_ns = 0;
+    }
+    int rc = xrd_cap_gl_copy(c->gl, c->err, sizeof c->err);
+    if (rc > 0) {
+        c->copied_once = true;
+    } else if (rc == 0) {
+        new_pixmap(c, now);
+        c->retry_ns = now + RETRY_NS;
+    }
+    return rc;
+}
+
+/* ---- the source ----------------------------------------------------------------- */
+
+static int src_update(void *self)
+{
+    xrd_capture *c = self;
+    handle_events(c);
+    if (xcb_connection_has_error(c->x)) {
+        snprintf(c->err, sizeof c->err, "capture: lost the connection to the X server");
+        return -1;
+    }
+    uint64_t now = xrd_now_ns();
+    if (c->list_dirty || (c->state == XRD_CAP_GONE && now - c->scan_ns >= SCAN_NS)) {
+        scan(c, now);
+        if (c->state == XRD_CAP_GONE)
+            look_for_replacement(c, now);
+    }
+    c->state = xrd_cap_next(c->state, XRD_CAP_EV_TICK, c->gone_ns, now);
+    int drawn = c->state == XRD_CAP_LIVE ? refresh(c, now) : 0;
+    if (drawn < 0)
+        return -1;
+    if (xrd_cap_settle_step(&c->settle, drawn > 0, now))
+        c->serial++;
+    xcb_flush(c->x);
+    return 0;
+}
+
+static bool src_finished(const void *self)
+{
+    return ((const xrd_capture *)self)->state == XRD_CAP_DONE;
+}
+
+static void src_after_swap(void *self)
+{
+    (void)self;
+}
+
+static unsigned src_texture(const void *self)
+{
+    return xrd_cap_gl_texture(((const xrd_capture *)self)->gl);
+}
+
+static void src_size(const void *self, int *w, int *h)
+{
+    xrd_cap_gl_size(((const xrd_capture *)self)->gl, w, h);
+}
+
+static int src_texture_bits(const void *self)
+{
+    return src_texture(self) ? 8 : 0;
+}
+
+static unsigned long src_frame_serial(const void *self)
+{
+    return ((const xrd_capture *)self)->serial;
+}
+
+static bool src_shown(const void *self)
+{
+    return src_texture(self) != 0;
+}
+
+static void src_set_mipmaps(void *self, bool want)
+{
+    xrd_cap_gl_set_mipmaps(((xrd_capture *)self)->gl, want);
+}
+
+static bool src_mipmapped(const void *self)
+{
+    return xrd_cap_gl_mipmapped(((const xrd_capture *)self)->gl);
+}
+
+static const char *src_error(const void *self)
+{
+    return ((const xrd_capture *)self)->err;
+}
+
+xrd_source xrd_capture_source(xrd_capture *c)
+{
+    static const xrd_source_ops ops = {
+        .update = src_update,
+        .finished = src_finished,
+        .after_swap = src_after_swap,
+        .texture = src_texture,
+        .texture_size = src_size,
+        .texture_bits = src_texture_bits,
+        .picture_size = src_size,
+        .frame_serial = src_frame_serial,
+        .shown = src_shown,
+        .set_mipmaps = src_set_mipmaps,
+        .mipmapped = src_mipmapped,
+        .error = src_error,
+    };
+    return (xrd_source){.ops = &ops, .self = c};
+}
+
+/* ---- opening and closing -------------------------------------------------------- */
+
+static bool have_extensions(xrd_capture *c, char *err, size_t errlen)
+{
+    const xcb_query_extension_reply_t *comp = xcb_get_extension_data(c->x, &xcb_composite_id);
+    const xcb_query_extension_reply_t *dmg = xcb_get_extension_data(c->x, &xcb_damage_id);
+    if (!comp || !comp->present || !dmg || !dmg->present) {
+        snprintf(err, errlen, "window capture needs the X server's Composite and DAMAGE extensions");
+        return false;
+    }
+    c->damage_event = (uint8_t)(dmg->first_event + XCB_DAMAGE_NOTIFY);
+    /* the server refuses other requests of an extension before its version */
+    xcb_composite_query_version_reply_t *cv = xcb_composite_query_version_reply(
+        c->x, xcb_composite_query_version(c->x, 0, 4), NULL);
+    xcb_damage_query_version_reply_t *dv =
+        xcb_damage_query_version_reply(c->x, xcb_damage_query_version(c->x, 1, 1), NULL);
+    bool ok = cv && dv && (cv->major_version > 0 || cv->minor_version >= 2); /* named pixmaps */
+    free(cv);
+    free(dv);
+    if (!ok)
+        snprintf(err, errlen, "window capture needs version 0.2 of the X server's Composite "
+                              "extension");
+    return ok;
+}
+
+xrd_capture *xrd_capture_open(const xrd_cap_spec *spec, char *err, size_t errlen)
+{
+    xrd_capture *c = calloc(1, sizeof *c);
+    if (!c) {
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    int screen = 0;
+    c->x = xcb_connect(NULL, &screen); /* never NULL */
+    if (xcb_connection_has_error(c->x)) {
+        snprintf(err, errlen, "--capture: cannot connect to the X server (is DISPLAY set?)");
+        goto fail;
+    }
+    xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(c->x));
+    while (screen-- > 0 && it.rem > 1)
+        xcb_screen_next(&it);
+    c->root = it.data->root;
+    if (!have_extensions(c, err, errlen))
+        goto fail;
+    uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+    if (!intern_atoms(c) ||
+        !ok_void(c->x, xcb_change_window_attributes_checked(c->x, c->root, XCB_CW_EVENT_MASK,
+                                                            &mask))) {
+        snprintf(err, errlen, "--capture: the X server refused to say which windows are open");
+        goto fail;
+    }
+    scan(c, 0); /* the windows open now are never followed */
+    win_info chosen;
+    if (!choose(c, spec, &chosen, err, errlen))
+        goto fail;
+    if (!watch(c, &chosen.w)) {
+        snprintf(err, errlen, "--capture: window 0x%x has closed, or cannot be captured",
+                 (unsigned)chosen.w.id);
+        goto fail;
+    }
+    c->state = XRD_CAP_LIVE;
+    update_state(c, true, xrd_now_ns());
+    return c;
+fail:
+    xrd_capture_free(c);
+    return NULL;
+}
+
+int xrd_capture_start(xrd_capture *c, bool force_copy, char *err, size_t errlen)
+{
+    c->gl = xrd_cap_gl_new(c->x, force_copy, err, errlen);
+    if (!c->gl)
+        return -1;
+    handle_events(c);
+    if (c->state == XRD_CAP_LIVE) { /* so that the path is known */
+        if (attach_if_needed(c, xrd_now_ns()) != 0) {
+            snprintf(err, errlen, "%s", c->err);
+            return -1;
+        }
+        handle_events(c); /* attaching waited for the server: a closed window is known now */
+    }
+    if (c->state == XRD_CAP_GONE) {
+        snprintf(err, errlen, "capture: window 0x%x closed before it was shown",
+                 (unsigned)c->win.id);
+        return -1;
+    }
+    if (c->state == XRD_CAP_HIDDEN)
+        fprintf(stderr, "xrdome: note: capture: the window is hidden; it appears once it is shown\n");
+    return 0;
+}
+
+void xrd_capture_window_size(const xrd_capture *c, int *w, int *h)
+{
+    *w = c->win.w;
+    *h = c->win.h;
+}
+
+const char *xrd_capture_title(const xrd_capture *c)
+{
+    return c->win.title;
+}
+
+const char *xrd_capture_path(const xrd_capture *c)
+{
+    return c->gl && xrd_cap_gl_direct(c->gl) ? "egl" : "copy";
+}
+
+void xrd_capture_free(xrd_capture *c)
+{
+    if (!c)
+        return;
+    xrd_cap_gl_free(c->gl);
+    xcb_disconnect(c->x); /* the server ends the redirect, the damage, and any grab */
+    free(c->seen);
+    free(c);
+}

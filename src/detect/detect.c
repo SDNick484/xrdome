@@ -305,6 +305,34 @@ void xrd_detect_resolve(const xrd_detect_given *flags, const xrd_detect_given *r
     }
 }
 
+void xrd_detect_capture(const xrd_detect_given *flags, double frame_aspect, xrd_detect *out)
+{
+    memset(out, 0, sizeof *out);
+    out->proj = XRD_PROJ_FLAT;
+    out->proj_src = XRD_SRC_FALLBACK;
+    out->packing = XRD_PACKING_AUTO;
+    out->packing_src = XRD_SRC_AUTO;
+    out->frame_aspect = isfinite(frame_aspect) && frame_aspect > 0 ? frame_aspect : 0;
+    if (flags && flags->have_proj) {
+        out->proj = flags->proj;
+        out->proj_src = XRD_SRC_FLAG;
+    }
+    if (flags && flags->have_layout) {
+        out->layout = flags->layout;
+        out->layout_src = XRD_SRC_FLAG;
+    } else if (out->proj == XRD_PROJ_HEQUIRECT) {
+        out->layout = shape_layout(out->frame_aspect, out->proj);
+        out->layout_src = XRD_SRC_SHAPE;
+    } else {
+        out->layout = XRD_LAYOUT_MONO;
+        out->layout_src = XRD_SRC_FALLBACK;
+    }
+    if (flags && flags->have_packing && flags->packing != XRD_PACKING_AUTO) {
+        out->packing = flags->packing;
+        out->packing_src = XRD_SRC_FLAG;
+    }
+}
+
 /* ---- describe ----------------------------------------------------------- */
 
 static int put_src(char *buf, size_t len, size_t at, xrd_detect_src s, const char *tok)

@@ -563,6 +563,49 @@ static void image_names(void **s)
     assert_false(xrd_detect_image_name(NULL));
 }
 
+static void capture_format(void **state)
+{
+    (void)state;
+    xrd_detect d;
+    /* flat mono, whatever the shape: a 32:9 window is not side by side */
+    const double shapes[] = {1.78, 3.56, 2.0, 0.889, 0.0};
+    for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; i++) {
+        xrd_detect_capture(NULL, shapes[i], &d);
+        expect(&d, XRD_PROJ_FLAT, XRD_LAYOUT_MONO);
+        assert_int_equal(d.proj_src, XRD_SRC_FALLBACK);
+        assert_int_equal(d.layout_src, XRD_SRC_FALLBACK);
+        assert_int_equal(d.packing, XRD_PACKING_AUTO);
+        assert_int_equal(d.packing_src, XRD_SRC_AUTO);
+        assert_true(d.frame_aspect == shapes[i]);
+        assert_false(d.image);
+        assert_int_equal(d.note_count, 0);
+    }
+
+    /* VR180 asked for: the layout from the window's shape */
+    xrd_detect_given vr = {.have_proj = true, .proj = XRD_PROJ_HEQUIRECT};
+    xrd_detect_capture(&vr, 2.0, &d);
+    expect(&d, XRD_PROJ_HEQUIRECT, XRD_LAYOUT_SBS_LR);
+    assert_int_equal(d.proj_src, XRD_SRC_FLAG);
+    assert_int_equal(d.layout_src, XRD_SRC_SHAPE);
+    xrd_detect_capture(&vr, 1.0, &d);
+    expect(&d, XRD_PROJ_HEQUIRECT, XRD_LAYOUT_MONO);
+
+    /* a layout flag always wins */
+    xrd_detect_given both = {.have_proj = true, .proj = XRD_PROJ_HEQUIRECT,
+                             .have_layout = true, .layout = XRD_LAYOUT_TB_RL};
+    xrd_detect_capture(&both, 1.0, &d);
+    expect(&d, XRD_PROJ_HEQUIRECT, XRD_LAYOUT_TB_RL);
+    assert_int_equal(d.layout_src, XRD_SRC_FLAG);
+    xrd_detect_given sbs = {.have_layout = true, .layout = XRD_LAYOUT_SBS_LR,
+                            .have_packing = true, .packing = XRD_PACKING_HALF};
+    xrd_detect_capture(&sbs, 1.78, &d);
+    expect(&d, XRD_PROJ_FLAT, XRD_LAYOUT_SBS_LR);
+    assert_int_equal(d.proj_src, XRD_SRC_FALLBACK);
+    assert_int_equal(d.layout_src, XRD_SRC_FLAG);
+    assert_int_equal(d.packing, XRD_PACKING_HALF);
+    assert_int_equal(d.packing_src, XRD_SRC_FLAG);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -581,6 +624,7 @@ int main(void)
         cmocka_unit_test(image_other_sources_win),
         cmocka_unit_test(image_by_name_without_probe),
         cmocka_unit_test(image_names),
+        cmocka_unit_test(capture_format),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
