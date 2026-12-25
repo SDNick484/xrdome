@@ -1785,6 +1785,23 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   3. The pointer is in the picture where it is on the screen, and gone while the game hides it. The
      start line says `(egl)`: that path has never drawn a pointer.
 
+## Window capture Task 5: documentation and packages (issue #133, 2026-12-25)
+
+- Plan `docs/superpowers/plans/2026-12-25-window-capture.md` Task 5, spec 5.3 and 8.
+  `docs/window-capture.md` is the usage page. The Gentoo live ebuild has a `capture` USE flag (off
+  by default), the Arch `PKGBUILD` depends on `libxcb`, and the Debian package build-depends on the
+  five XCB packages and passes `-Dcapture=enabled` when the source has the option.
+- The 0.1.0 packages (the versioned ebuild, and the Arch and Debian builds of the 0.1.0 tarball)
+  have no window capture: the code is newer than the release.
+- A link given to xrdome is not probed, so `xrdome URL` opens as VR180 side by side; an ordinary
+  web video needs `--proj flat` (seen under Xvfb with a stand-in for `yt-dlp`, not with the site).
+- Owner's hardware steps, **not yet run**, on the laptop with MATE, in addition to those of Tasks 3
+  and 4:
+  1. `xrdome --windowed --capture pick` on a game: the start line is `capture: "TITLE" WxH (egl)`.
+     `(copy)` with the warning means the slower path.
+  2. With `xrdome-tools setup depth` done, `D` gives the window 3D.
+  3. `xrdome --proj flat URL` plays a web video flat.
+
 ## Decisions
 - Architecture B: one C11 process, libmpv render API + own GL projection pass. meson, cmocka.
 - Pose sources are pluggable; XRLinuxDriver is reached over UDP only. Never link or ship

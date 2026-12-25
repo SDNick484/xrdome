@@ -5,6 +5,9 @@
 		<email>SDNick484@users.noreply.github.com</email>
 		<name>Nick Andrade</name>
 	</maintainer>
+	<use>
+		<flag name="capture">Show a live X11 window in place of a file (--capture), through <pkg>x11-libs/libxcb</pkg></flag>
+	</use>
 	<upstream>
 		<remote-id type="github">SDNick484/xrdome</remote-id>
 	</upstream>

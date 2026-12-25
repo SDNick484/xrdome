@@ -8,6 +8,11 @@ tests (without it `meson setup` leaves them out; `-Dtests=enabled` makes it requ
 leaves them out even when it is installed). At run time xrdome also runs the `ffprobe` program from `media-video/ffmpeg`
 (already a dependency of mpv) to detect the format; without it every file plays as VR180 side
 by side unless flags say otherwise (one `xrdome: note:` line). Nothing from FFmpeg is linked.
+[Window capture](window-capture.md) (`--capture`) needs `x11-libs/libxcb`. meson builds it when it
+finds XCB and its composite, damage, xfixes, and shm libraries (`-Dcapture=enabled` makes them
+required, `-Dcapture=disabled` leaves the feature out). On Arch the package is `libxcb`; on Debian
+and Ubuntu, `libxcb1-dev`, `libxcb-composite0-dev`, `libxcb-damage0-dev`, `libxcb-xfixes0-dev`, and
+`libxcb-shm0-dev`, plus `libxcb-xtest0-dev` for its smoke test.
 The test patterns and the smoke tests also need `media-video/ffmpeg` (`x264`/`x265`) and
 `x11-misc/xvfb-run`.
 
@@ -115,7 +120,15 @@ echo 'media-video/xrdome **' >> /etc/portage/package.accept_keywords/xrdome
 emerge --ask media-video/xrdome
 ```
 
-`media-video/mpv` needs `libmpv`, `media-libs/libsdl2` needs `X` and `opengl`. Re-run `emerge` to
+`media-video/mpv` needs `libmpv`, `media-libs/libsdl2` needs `X` and `opengl`. The live ebuild
+builds [window capture](window-capture.md) only with its `capture` USE flag, which is off by default:
+
+```
+# as root, before emerge
+echo 'media-video/xrdome capture' >> /etc/portage/package.use/xrdome
+```
+
+Re-run `emerge` to
 rebuild from the newest `main`. `packaging/gentoo/README.md` has the details and the test flag.
 The live ebuild was parsed and its dependencies resolved with `emerge --pretend`; neither ebuild
 has been built with `emerge` yet (the 0.1.0 one cannot be before the tarball exists).

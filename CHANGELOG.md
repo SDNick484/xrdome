@@ -6,6 +6,10 @@ All notable changes to xrdome are listed here, in the format of
 ## [Unreleased]
 
 ### Added
+- Window capture (Linux with X11): `--capture pick|TITLE|0xID` shows a live window in 2D, or in 3D
+  from estimated depth, with Ctrl+Super shortcuts while the window keeps the focus
+  (`docs/window-capture.md`). The Gentoo live ebuild has a `capture` USE flag for it. Not yet run
+  on a real GPU.
 - `debian/` packaging (`packaging/debian/`): builds a `.deb` from the release tarball; built and
   installed on Ubuntu 24.04 and Debian 13, and by a new CI job on Ubuntu 24.04.
 - `packaging/arch/.SRCINFO` and instructions for publishing the `PKGBUILD` on the AUR; CI checks

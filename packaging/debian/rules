@@ -4,3 +4,8 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
 %:
 	dh $@ --buildsystem=meson
+
+# Window capture (--capture) is required, not left to what happens to be installed. The
+# 0.1.0 tarball has no such option, and meson rejects an unknown one.
+override_dh_auto_configure:
+	dh_auto_configure -- $(if $(shell grep -s "'capture'" meson.options),-Dcapture=enabled)

@@ -2,6 +2,7 @@
 
 xrdome is a Linux player for VR180 and flat video on XR glasses (C, meson). `tools/` also holds
 `xrdome-tools`, a standard-library Python package that prepares video for it.
+`src/capture/` is `--capture`, a live X11 window as the picture: Linux only, `capture_stub.c` elsewhere.
 
 ## Gate
 

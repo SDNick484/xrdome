@@ -13,7 +13,7 @@ EGIT_REPO_URI="https://github.com/SDNick484/xrdome.git"
 LICENSE="GPL-2+ MIT"
 SLOT="0"
 # Live ebuild: no KEYWORDS. Accept it with ** in package.accept_keywords.
-IUSE="test"
+IUSE="capture test"
 RESTRICT="!test? ( test )"
 
 # ffprobe (media-video/ffmpeg) is run at run time to detect the format.
@@ -24,6 +24,7 @@ RDEPEND="
 	media-libs/libsdl2[X,opengl]
 	media-video/ffmpeg
 	media-video/mpv[libmpv]
+	capture? ( x11-libs/libxcb )
 "
 # cmocka is only for the unit tests (meson's -Dtests, from USE=test).
 DEPEND="
@@ -38,6 +39,7 @@ BDEPEND="
 
 src_configure() {
 	local emesonargs=(
+		$(meson_feature capture)
 		$(meson_feature test tests)
 	)
 	meson_src_configure

@@ -1,14 +1,15 @@
 # Maintainer: Nick Andrade <SDNick484@users.noreply.github.com>
 pkgname=xrdome
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='VR180 and flat video player for XR glasses with head tracking'
 arch=('x86_64')
 url='https://github.com/SDNick484/xrdome'
 # GPL-2.0-or-later, plus AMD's MIT licence for the sharpen.frag shader.
 license=('GPL-2.0-or-later' 'MIT')
 # ffmpeg is here for ffprobe, which xrdome runs to detect the format; nothing is linked.
-depends=('glibc' 'mpv' 'sdl2' 'libepoxy' 'ffmpeg')
+# libxcb is for --capture, which arch-meson makes required (--auto-features=enabled).
+depends=('glibc' 'mpv' 'sdl2' 'libepoxy' 'ffmpeg' 'libxcb')
 # cmocka is also a makedepend: meson.build asks for it at configure time, even for --nocheck.
 makedepends=('meson' 'cmocka')
 # The smoke tests need Xvfb; diffutils and a font are what the Arch CI job installs for them.
