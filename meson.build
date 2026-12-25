@@ -89,6 +89,7 @@ front_sources = files(
   'src/render/depthmap.c',
   'src/app/depthclient.c',
   'src/video/framesink.c',
+  'src/capture/rules.c',
 )
 
 # Test names: each entry NAME builds tests/test_NAME.c into test_NAME.
@@ -126,6 +127,7 @@ test_names = [
   'pose_viture_usb',
   'xreal_proto',
   'pose_xreal_usb',
+  'capture_rules',
 ]
 # test_render and test_framesink_gl draw through a surfaceless Mesa EGL context.
 if not egl_dep.found()
