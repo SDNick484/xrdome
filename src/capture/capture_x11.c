@@ -338,23 +338,30 @@ static void forget(xrd_capture *c, uint32_t id)
             c->seen[i--] = c->seen[--c->seen_n];
 }
 
-/* What the seen windows are; *n of them. NULL without memory. */
-static win_info *read_seen(xrd_capture *c, size_t *n)
+/* What the seen windows are, or with only_new those that opened since the
+ * start; *n of them. NULL without memory. */
+static win_info *read_seen(xrd_capture *c, bool only_new, size_t *n)
 {
-    *n = c->seen_n;
-    uint32_t *ids = malloc((*n ? *n : 1) * sizeof *ids);
-    win_info *info = malloc((*n ? *n : 1) * sizeof *info);
-    if (ids)
-        for (size_t i = 0; i < *n; i++)
-            ids[i] = c->seen[i].id;
-    if (!ids || !info || !read_windows(c, ids, *n, info)) {
-        free(info);
-        info = NULL;
-    } else {
-        for (size_t i = 0; i < *n; i++)
-            info[i].w.opened_ns = c->seen[i].opened_ns;
+    seen_win *pick = malloc((c->seen_n ? c->seen_n : 1) * sizeof *pick);
+    uint32_t *ids = malloc((c->seen_n ? c->seen_n : 1) * sizeof *ids);
+    win_info *info = malloc((c->seen_n ? c->seen_n : 1) * sizeof *info);
+    *n = 0;
+    bool ok = pick && ids && info;
+    for (size_t i = 0; ok && i < c->seen_n; i++) {
+        if (only_new && c->seen[i].opened_ns == 0)
+            continue;
+        pick[*n] = c->seen[i];
+        ids[(*n)++] = c->seen[i].id;
     }
+    ok = ok && read_windows(c, ids, *n, info);
+    for (size_t i = 0; ok && i < *n; i++)
+        info[i].w.opened_ns = pick[i].opened_ns;
+    free(pick);
     free(ids);
+    if (!ok) {
+        free(info);
+        return NULL;
+    }
     return info;
 }
 
@@ -387,7 +394,7 @@ static void put(text *t, const char *fmt, ...) /* all of it, or nothing and full
 static bool choose_title(xrd_capture *c, const char *want, win_info *out, char *err, size_t errlen)
 {
     size_t n;
-    win_info *info = read_seen(c, &n);
+    win_info *info = read_seen(c, false, &n);
     if (!info) {
         snprintf(err, errlen, "out of memory");
         return false;
@@ -771,7 +778,7 @@ static void handle_events(xrd_capture *c)
 static void look_for_replacement(xrd_capture *c, uint64_t now)
 {
     size_t n;
-    win_info *info = read_seen(c, &n);
+    win_info *info = read_seen(c, true, &n); /* the head tracking goes on: ask little */
     xrd_cap_win *w = malloc((n ? n : 1) * sizeof *w);
     int i = -1;
     if (info && w) {

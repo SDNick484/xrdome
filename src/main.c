@@ -793,7 +793,8 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
     case SDLK_q:
         return true;
     case SDLK_SPACE:
-        if (have_player(a, k->repeat) && !k->repeat && !a->det.image) /* a photo has no time to pause or seek in */
+        /* a photo has no time to pause or seek in */
+        if (have_player(a, k->repeat) && !k->repeat && !a->det.image)
             xrd_player_toggle_pause(a->p);
         break;
     case SDLK_LEFT:
