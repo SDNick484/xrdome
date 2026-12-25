@@ -98,7 +98,10 @@ run() {
     XDG_RUNTIME_DIR="$work/$_n.run"
     export XDG_RUNTIME_DIR
     mkdir -p "$XDG_RUNTIME_DIR"
-    xvfb-run -a -n "$first_display" -s "-screen 0 1920x1080x24" sh "$work/case.sh" "$_n" "$@" \
+    _d=$first_display
+    while [ -d "$work/display$_d" ]; do _d=$((_d + 1)); done
+    mkdir "$work/display$_d"
+    xvfb-run -n "$_d" -a -s "-screen 0 1920x1080x24" sh "$work/case.sh" "$_n" "$@" \
         >"$work/$_n.out" 2>&1
 }
 # shows NAME CLIENT-ARGS FRAMES ARGS...: capture the client's window, dump the last frame
@@ -111,8 +114,10 @@ shows() {
 
 esc=$(printf '\033')
 
-# Three lanes side by side. Each starts looking for a free display at its own
-# number, so that two do not take the same one.
+# Three lanes side by side, each with its own range of display numbers. A number
+# is used once: Arch's xvfb-run does not wait for its server to end, and the next
+# server on the same number fails while the last one is still there. -n comes
+# before -a, because there the later of the two decides.
 lane1() {
     first_display=140
     shows plain "" 60
