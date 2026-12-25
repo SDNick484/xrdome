@@ -944,6 +944,24 @@ static bool handle_key(const SDL_KeyboardEvent *k, xrd_app *a)
     return quit;
 }
 
+/* The shortcuts pressed while another window has the focus, as the keys they
+ * stand for. Returns true when one asks to quit. */
+static bool handle_shortcuts(xrd_app *a)
+{
+    SDL_KeyboardEvent k;
+    memset(&k, 0, sizeof k);
+    k.type = SDL_KEYDOWN;
+    k.state = SDL_PRESSED;
+    bool quit = false, repeat;
+    int32_t key;
+    while (xrd_capture_next_key(a->cap, &key, &repeat)) {
+        k.keysym.sym = key;
+        k.repeat = repeat;
+        quit = handle_key(&k, a) || quit;
+    }
+    return quit;
+}
+
 /* Handles --forget and --no-memory and loads the file's record (applied
  * later by xrd_session_start). Silent when the file has no key or there is
  * no state directory. */
@@ -1340,6 +1358,10 @@ int main(int argc, char **argv)
         wflags |= SDL_WINDOW_ALLOW_HIGHDPI;
     }
 
+#ifdef SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN /* SDL 2.0.22 */
+    if (app.cap) /* the captured window keeps the focus */
+        SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "1");
+#endif
     win = SDL_CreateWindow("xrdome", x, y, w, h, wflags);
     if (!win) {
         fail("SDL_CreateWindow: %s", SDL_GetError());
@@ -1499,6 +1521,7 @@ int main(int argc, char **argv)
     uint64_t prev_swap_ns = 0; /* after the previous swap and any pacing sleep */
 
     bool quit = false, hwdec_checked = false;
+    bool focus_given = false; /* --capture: once, after the first swap */
     while (!quit) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -1536,6 +1559,8 @@ int main(int argc, char **argv)
                 break;
             }
         }
+        if (app.cap && handle_shortcuts(&app))
+            quit = true;
         if (quit)
             break;
         if (app.nav && switch_photo(&app, &cfg, &ss, &rendered, err, sizeof err) < 0) {
@@ -1729,6 +1754,10 @@ int main(int argc, char **argv)
             glFinish(); /* diagnostic: wait here for a driver that blocks on vsync later */
         uint64_t post_swap_ns = xrd_now_ns();
         src.ops->after_swap(src.self);
+        if (app.cap && !focus_given) { /* SDL takes it all the same without a window manager */
+            xrd_capture_give_focus(app.cap);
+            focus_given = true;
+        }
         if (tex)
             app.frames++;
         if (tex) /* timing starts with the first video frame, like --frames */

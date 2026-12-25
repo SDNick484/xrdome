@@ -27,10 +27,12 @@
 #define GRAB_TRY_NS 1000000000ull   /* pick: how long another program's grab is waited for */
 #define MIN_SIZE 2                  /* a smaller window counts as hidden */
 #define MAX_WINDOWS 4096
+#define KEYS_MAX 64                 /* shortcuts pressed and not yet acted on */
 
 enum {
     A_CLIENT_LIST, A_NET_NAME, A_PID, A_TYPE, A_TYPE_NORMAL, A_TYPE_DESKTOP, A_TYPE_DOCK,
-    A_TYPE_OTHER_FIRST, A_TYPE_OTHER_LAST = A_TYPE_OTHER_FIRST + 10, A_WM_STATE, A_COUNT
+    A_TYPE_OTHER_FIRST, A_TYPE_OTHER_LAST = A_TYPE_OTHER_FIRST + 10, A_WM_STATE,
+    A_ACTIVE_WINDOW, A_COUNT
 };
 static const char *const atom_names[A_COUNT] = {
     "_NET_CLIENT_LIST", "_NET_WM_NAME", "_NET_WM_PID", "_NET_WM_WINDOW_TYPE",
@@ -40,6 +42,7 @@ static const char *const atom_names[A_COUNT] = {
     "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", "_NET_WM_WINDOW_TYPE_POPUP_MENU",
     "_NET_WM_WINDOW_TYPE_TOOLTIP", "_NET_WM_WINDOW_TYPE_NOTIFICATION",
     "_NET_WM_WINDOW_TYPE_COMBO", "_NET_WM_WINDOW_TYPE_DND", "WM_STATE",
+    "_NET_ACTIVE_WINDOW",
 };
 
 typedef struct {
@@ -105,6 +108,18 @@ struct xrd_capture {
     int hot_x, hot_y;
     bool redraw;            /* the image changed since the last draw */
     xrd_cap_spot drawn;     /* in the picture now */
+
+    /* the shortcuts (Ctrl+Super+key, grabbed on the root window) */
+    uint8_t key_of[256];    /* by key code: 1 + its place in xrd_cap_shortcuts; 0: none */
+    bool keymap_dirty;      /* the keyboard layout may have changed */
+    bool no_key[XRD_CAP_SHORTCUTS], taken[XRD_CAP_SHORTCUTS]; /* said already */
+    uint8_t rel_key;        /* the last release, to know a repeat */
+    uint32_t rel_time;
+    struct {
+        int32_t key;
+        bool repeat;
+    } keys[KEYS_MAX];
+    size_t keys_at, keys_n;
 
     char err[256];
 };
@@ -481,23 +496,36 @@ static xcb_window_t client_of(xrd_capture *c, xcb_window_t top)
     return found ? found : top;
 }
 
-/* The key codes that give Escape, at most max. */
-static int escape_codes(xrd_capture *c, xcb_keycode_t *out, int max)
+/* What every key gives: free it. NULL when the server did not say. */
+static xcb_get_keyboard_mapping_reply_t *read_keymap(xrd_capture *c)
 {
     const xcb_setup_t *s = xcb_get_setup(c->x);
-    xcb_get_keyboard_mapping_reply_t *m = xcb_get_keyboard_mapping_reply(
+    return xcb_get_keyboard_mapping_reply(
         c->x,
         xcb_get_keyboard_mapping(c->x, s->min_keycode,
                                  (uint8_t)(s->max_keycode - s->min_keycode + 1)),
         NULL);
+}
+
+/* The symbol in a column of a key: 0 is the key alone, 2 the same in the
+ * keyboard's second layout. 0 when it has none. */
+static xcb_keysym_t key_symbol(const xrd_capture *c, const xcb_get_keyboard_mapping_reply_t *m,
+                               int code, int column)
+{
+    int i = (code - xcb_get_setup(c->x)->min_keycode) * m->keysyms_per_keycode + column;
+    if (column >= m->keysyms_per_keycode || i < 0 || i >= xcb_get_keyboard_mapping_keysyms_length(m))
+        return 0;
+    return xcb_get_keyboard_mapping_keysyms(m)[i];
+}
+
+/* The key codes that give Escape, at most max. */
+static int escape_codes(xrd_capture *c, xcb_keycode_t *out, int max)
+{
+    xcb_get_keyboard_mapping_reply_t *m = read_keymap(c);
     int n = 0;
-    if (m && m->keysyms_per_keycode > 0) {
-        const xcb_keysym_t *sym = xcb_get_keyboard_mapping_keysyms(m);
-        int codes = xcb_get_keyboard_mapping_keysyms_length(m) / m->keysyms_per_keycode;
-        for (int i = 0; i < codes && n < max; i++)
-            if (sym[i * m->keysyms_per_keycode] == 0xff1b)
-                out[n++] = (xcb_keycode_t)(s->min_keycode + i);
-    }
+    for (int code = 0; m && code < 256 && n < max; code++)
+        if (key_symbol(c, m, code, 0) == 0xff1b)
+            out[n++] = (xcb_keycode_t)code;
     free(m);
     return n;
 }
@@ -721,6 +749,95 @@ static bool pointer_moved(const xrd_capture *c, xrd_cap_spot at)
            (at.shown && (c->redraw || at.x != c->drawn.x || at.y != c->drawn.y));
 }
 
+/* ---- the shortcuts -------------------------------------------------------------- */
+
+/* A grab matches the modifiers exactly, so Caps Lock and Num Lock (Mod2) each
+ * need their own. */
+static const uint16_t grab_mods[] = {
+    XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_4,
+    XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_4 | XCB_MOD_MASK_LOCK,
+    XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_4 | XCB_MOD_MASK_2,
+    XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_4 | XCB_MOD_MASK_LOCK | XCB_MOD_MASK_2,
+};
+#define GRAB_MODS (sizeof grab_mods / sizeof grab_mods[0])
+
+static void ungrab_key(xrd_capture *c, int code)
+{
+    for (size_t k = 0; k < GRAB_MODS; k++)
+        xcb_ungrab_key(c->x, (xcb_keycode_t)code, c->root, grab_mods[k]);
+}
+
+/* Which key each shortcut is on: those that give it alone, else those that do
+ * in the keyboard's second layout ("ru,us"). Not those that need Shift or
+ * AltGr for it, because that would be another combination. */
+static void find_keys(const xrd_capture *c, const xcb_get_keyboard_mapping_reply_t *m,
+                      uint8_t key_of[256], bool found[XRD_CAP_SHORTCUTS])
+{
+    memset(key_of, 0, 256);
+    memset(found, 0, XRD_CAP_SHORTCUTS * sizeof *found);
+    for (int column = 0; column <= 2; column += 2) {
+        bool before[XRD_CAP_SHORTCUTS];
+        memcpy(before, found, sizeof before);
+        for (int code = 0; code < 256; code++) {
+            xcb_keysym_t sym = key_symbol(c, m, code, column);
+            for (size_t i = 0; i < XRD_CAP_SHORTCUTS && sym; i++) {
+                if (sym != xrd_cap_shortcuts[i].keysym || before[i] || key_of[code])
+                    continue;
+                key_of[code] = (uint8_t)(i + 1);
+                found[i] = true;
+            }
+        }
+    }
+}
+
+/* Grabs the shortcuts' keys, at the start and when the keyboard layout has
+ * changed. This waits for the server, twice at most, and only then. One that
+ * another program holds is left to it whole. The server gives every grab back
+ * when the connection ends, however that happens. */
+static void grab_shortcuts(xrd_capture *c)
+{
+    c->keymap_dirty = false;
+    xcb_get_keyboard_mapping_reply_t *m = read_keymap(c);
+    if (!m)
+        return;
+    uint8_t key_of[256];
+    bool found[XRD_CAP_SHORTCUTS], taken[XRD_CAP_SHORTCUTS] = {false};
+    find_keys(c, m, key_of, found);
+    free(m);
+    if (memcmp(key_of, c->key_of, sizeof key_of) == 0)
+        return; /* another part of the keyboard changed */
+    for (int code = 0; code < 256; code++)
+        if (c->key_of[code])
+            ungrab_key(c, code);
+    memcpy(c->key_of, key_of, sizeof key_of);
+
+    xcb_void_cookie_t ck[256][GRAB_MODS];
+    for (int code = 0; code < 256; code++)
+        for (size_t k = 0; key_of[code] && k < GRAB_MODS; k++)
+            ck[code][k] = xcb_grab_key_checked(c->x, 0, c->root, grab_mods[k],
+                                               (xcb_keycode_t)code, XCB_GRAB_MODE_ASYNC,
+                                               XCB_GRAB_MODE_ASYNC);
+    for (int code = 0; code < 256; code++)
+        for (size_t k = 0; key_of[code] && k < GRAB_MODS; k++)
+            if (!ok_void(c->x, ck[code][k]))
+                taken[key_of[code] - 1] = true;
+    if (xcb_connection_has_error(c->x))
+        return; /* src_update says so */
+    for (int code = 0; code < 256; code++)
+        if (key_of[code] && taken[key_of[code] - 1])
+            ungrab_key(c, code);
+    for (size_t i = 0; i < XRD_CAP_SHORTCUTS; i++) {
+        if (taken[i] && !c->taken[i])
+            fprintf(stderr, "xrdome: note: capture: %s is taken by another program\n",
+                    xrd_cap_shortcuts[i].label);
+        if (!found[i] && !c->no_key[i])
+            fprintf(stderr, "xrdome: note: capture: %s is not on this keyboard layout\n",
+                    xrd_cap_shortcuts[i].label);
+        c->taken[i] = taken[i];
+        c->no_key[i] = !found[i];
+    }
+}
+
 /* ---- the captured window -------------------------------------------------------- */
 
 /* Starts to watch w, which becomes the captured window. False, with nothing
@@ -883,6 +1000,24 @@ static void handle_event(xrd_capture *c, const xcb_generic_event_t *ev, uint64_t
         }
         break;
     }
+    case XCB_KEY_PRESS: { /* only of the grabbed keys: no other is ever asked for */
+        const xcb_key_press_event_t *e = (const void *)ev;
+        if (!c->key_of[e->detail] || c->keys_n == KEYS_MAX)
+            break;
+        size_t at = (c->keys_at + c->keys_n++) % KEYS_MAX;
+        c->keys[at].key = (int32_t)xrd_cap_shortcuts[c->key_of[e->detail] - 1].keysym;
+        c->keys[at].repeat = xrd_cap_key_is_repeat(c->rel_key, c->rel_time, e->detail, e->time);
+        break;
+    }
+    case XCB_KEY_RELEASE: {
+        const xcb_key_release_event_t *e = (const void *)ev;
+        c->rel_key = e->detail;
+        c->rel_time = e->time;
+        break;
+    }
+    case XCB_MAPPING_NOTIFY:
+        c->keymap_dirty = true;
+        break;
     case XCB_PROPERTY_NOTIFY: {
         const xcb_property_notify_event_t *e = (const void *)ev;
         if (e->window == c->root && e->atom == c->atom[A_CLIENT_LIST])
@@ -1034,6 +1169,8 @@ static int src_update(void *self)
         snprintf(c->err, sizeof c->err, "capture: lost the connection to the X server");
         return -1;
     }
+    if (c->keymap_dirty)
+        grab_shortcuts(c);
     uint64_t now = xrd_now_ns();
     if (c->list_dirty || (c->state == XRD_CAP_GONE && now - c->scan_ns >= SCAN_NS)) {
         scan(c, now);
@@ -1215,6 +1352,7 @@ int xrd_capture_start(xrd_capture *c, bool force_copy, char *err, size_t errlen)
     if (!c->gl)
         return -1;
     watch_cursor(c);
+    grab_shortcuts(c);
     handle_events(c);
     if (c->state == XRD_CAP_LIVE) { /* so that the path is known */
         if (attach_if_needed(c, xrd_now_ns()) != 0) {
@@ -1231,6 +1369,40 @@ int xrd_capture_start(xrd_capture *c, bool force_copy, char *err, size_t errlen)
     if (c->state == XRD_CAP_HIDDEN)
         fprintf(stderr, "xrdome: note: capture: the window is hidden; it appears once it is shown\n");
     return 0;
+}
+
+bool xrd_capture_next_key(xrd_capture *c, int32_t *sdl_key, bool *repeat)
+{
+    if (c->keys_n == 0)
+        handle_events(c);
+    if (c->keys_n == 0)
+        return false;
+    *sdl_key = c->keys[c->keys_at].key;
+    *repeat = c->keys[c->keys_at].repeat;
+    c->keys_at = (c->keys_at + 1) % KEYS_MAX;
+    c->keys_n--;
+    return true;
+}
+
+void xrd_capture_give_focus(xrd_capture *c)
+{
+    /* A hidden window stays hidden: activating it would open it. */
+    if (c->state != XRD_CAP_LIVE)
+        return;
+    if (c->have_wm) {
+        /* 2: the user's own doing, as a pager would say, or a window manager
+         * may only flash the window in its task bar */
+        xcb_client_message_event_t ev = {.response_type = XCB_CLIENT_MESSAGE, .format = 32,
+                                         .window = c->win.id,
+                                         .type = c->atom[A_ACTIVE_WINDOW],
+                                         .data.data32 = {2, XCB_CURRENT_TIME}};
+        xcb_send_event(c->x, 0, c->root,
+                       XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT,
+                       (const char *)&ev);
+    } else {
+        xcb_set_input_focus(c->x, XCB_INPUT_FOCUS_POINTER_ROOT, c->win.id, XCB_CURRENT_TIME);
+    }
+    xcb_flush(c->x);
 }
 
 void xrd_capture_window_size(const xrd_capture *c, int *w, int *h)

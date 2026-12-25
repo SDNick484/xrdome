@@ -23,6 +23,19 @@ int xrd_capture_start(xrd_capture *c, bool force_copy, char *err, size_t errlen)
     return -1;
 }
 
+bool xrd_capture_next_key(xrd_capture *c, int32_t *sdl_key, bool *repeat)
+{
+    (void)c;
+    (void)sdl_key;
+    (void)repeat;
+    return false;
+}
+
+void xrd_capture_give_focus(xrd_capture *c)
+{
+    (void)c;
+}
+
 void xrd_capture_window_size(const xrd_capture *c, int *w, int *h)
 {
     (void)c;

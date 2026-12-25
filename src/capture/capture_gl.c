@@ -333,8 +333,8 @@ static void draw(xrd_cap_gl *g, xrd_cap_spot cursor)
     glBindVertexArray(g->vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (cursor.shown && g->cursor_w > 0) {
-        /* the viewport is the image's place, so it cuts off nothing but what is
-         * outside the picture; the picture's own alpha stays 1 */
+        /* The viewport is the image's place, which may reach out of the
+         * picture. The picture's own alpha stays 1. */
         glViewport(cursor.x, p->h - cursor.y - g->cursor_h, g->cursor_w, g->cursor_h);
         glUniform2i(g->u_origin, -cursor.x, -cursor.y);
         glUniform1i(g->u_alpha, 1);
