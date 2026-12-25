@@ -1730,7 +1730,7 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
 
 - Plan `docs/superpowers/plans/2026-12-25-window-capture.md` Task 3, spec 4, 5.2, and 5.3.
   `xrdome --capture pick|TITLE|0xID` shows a live X11 window in place of a file, flat and mono
-  unless a flag says otherwise, and `D` gives it 3D as it does a film. Not in it yet: the pointer
+  unless a flag says otherwise, and `D` gives it 3D as it does a film. Left to later tasks: the pointer
   in the picture, the global shortcuts, and keeping the focus (Task 4), and the user documentation
   and packages (Task 5).
 - `src/capture/`: `rules.c` (pure decisions, tested on every platform), `capture_x11.c` (its own XCB
@@ -1758,6 +1758,32 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
      through the CPU` warning, and the game shows.
   2. Look for tearing in it (Task 1, issue #129, measures this). If it tears, `import_pixmap` changes.
   3. Make the game fullscreen and back, minimise and restore it, then quit it: xrdome exits 3 s later.
+
+## Window capture Task 4: pointer, shortcuts, and focus (issue #132, 2026-12-25)
+
+- Plan `docs/superpowers/plans/2026-12-25-window-capture.md` Task 4, spec 4.
+- **Pointer:** drawn into the picture while the captured window is the one under it, so not over a
+  window that covers it. Its place is asked once per loop and used in the next, about one frame late,
+  so no loop waits for the X server. A pointer that only moved draws the picture and its mipmaps
+  again, without raising the frame serial. While the window is hidden or closed, the last picture
+  stays as it was, with the pointer if it was over the window.
+- **Shortcuts:** Ctrl+Super with D, `-`, `=`, R, `[`, `]`, L, and Q, as plain key grabs on the root
+  window with and without Caps Lock and Num Lock. A held D acts once; held zoom and strength keys
+  repeat. A shortcut that another program holds, or that the keyboard layout has no key for (`[` on a
+  German one needs AltGr), gets a note. The grabs follow a layout changed while xrdome runs.
+- **Focus:** xrdome's window opens without asking for it, and after its first swap the captured
+  window is activated once, unless it is hidden. Later the focus is left alone.
+- Checked by `smoke_capture` under Xvfb without a window manager, on the copy path. Checked once by
+  hand in an `archlinux:latest` container with marco (`--composite`) and with openbox: the pointer,
+  the shortcuts, also with the locks on, a held D, and the focus. The direct import still has not run.
+- Known limit: a program that hides the pointer through XFixes, and not with an empty cursor, still
+  shows one, because the X server does not tell.
+- Owner's hardware steps, **not yet run**, on the laptop with MATE:
+  1. `xrdome --windowed --capture pick` on a game: no `taken by another program` note, and each of the
+     eight shortcuts works.
+  2. The game keeps the focus from start to finish, also when it goes fullscreen and back.
+  3. The pointer is in the picture where it is on the screen, and gone while the game hides it. The
+     start line says `(egl)`: that path has never drawn a pointer.
 
 ## Decisions
 - Architecture B: one C11 process, libmpv render API + own GL projection pass. meson, cmocka.
