@@ -3,7 +3,8 @@
 # copied through the CPU, which is the only path there): tests/capture_client.c
 # opens a window of four coloured quadrants, and xrdome shows it while it is
 # covered, moved, resized, hidden, closed, and replaced. Dumped frames are
-# measured; 3D goes through tests/fake_depth_helper.py.
+# measured; 3D goes through tests/fake_depth_helper.py. The client also moves the
+# pointer and presses the shortcuts, through XTEST, while it has the focus.
 # usage: smoke_capture.sh XRDOME CAPTURE_CLIENT FAKE_HELPER
 # Exits 77 (meson: skipped) when xvfb-run, timeout or python3 is missing.
 set -u
@@ -114,7 +115,7 @@ shows() {
 
 esc=$(printf '\033')
 
-# Three lanes side by side, each with its own range of display numbers. A number
+# Four lanes side by side, each with its own range of display numbers. A number
 # is used once: Arch's xvfb-run does not wait for its server to end, and the next
 # server on the same number fails while the last one is still there. -n comes
 # before -a, because there the later of the two decides.
@@ -131,7 +132,8 @@ lane1() {
      run two "--title Game-One" --capture-copy --capture GAME)
     run none "--title Quad" --capture-copy --capture no-such-title
     (GO='^capture: click'
-     run click "--title Quad click=1@100" --capture-copy --frames 60 \
+     # the pointer leaves the window after the click: it would be in the picture
+     run click "--title Quad click=1@100 pointer=-50,-50@100" --capture-copy --frames 60 \
          --dump-frame "$work/click.ppm" --capture pick
      run right "--title Quad click=3@100" --capture-copy --capture pick
      run escape "--title Quad escape@100" --capture-copy --capture pick)
@@ -150,6 +152,7 @@ lane3() {
     first_display=200
     shows paint3d "" 420 --press d --depth-helper "$helper"
     shows stop3d "stop@1000" 420 --press d --depth-helper "$helper"
+    shows wander3d "stop@1000 wander@1000" 420 --press d --depth-helper "$helper"
     run title "--title a$esc[31mb" --capture-copy --frames 30 --press i --capture @ID@
     (GO=first
      run gone "--title Quad close@0" --capture-copy --capture @ID@)
@@ -158,13 +161,36 @@ lane3() {
          run "vanish$ms" "--title Quad close@$ms" --capture-copy --capture @ID@
      done)
 }
+lane4() {
+    first_display=230
+    shows pointer "pointer=160,90@0" 90
+    shows pointer-still "--static pointer=160,90@0" 90
+    shows pointer-edge "--static pointer=0,0@0" 90
+    shows pointer-off "--static pointer=160,90@0 pointer=-50,-50@600" 150
+    shows pointer-hidden "--static pointer=160,90@0 hide-pointer@600" 150
+    shows pointer-covered "--static pointer=160,90@0 cover@600" 150
+    # no --frames: only Ctrl+Super+Q ends these before the time limit
+    all="key=d@300 key=minus@500 key=equal@700 key=bracketleft@900 key=bracketright@1100"
+    all="$all key=r@1300 key=l@1500 key=q@2300"
+    run keys "--title Quad $all tap=d@1700 print-focus@1900" --capture-copy --capture quad \
+        --depth-helper "$helper"
+    run locks "--title Quad locks@0 $all" --capture-copy --capture quad --depth-helper "$helper"
+    run hold "--title Quad hold-key=d,1500@300 hold-key=bracketright,1500@2300 key=q@4300" \
+        --capture-copy --capture quad --depth-helper "$helper"
+    run taken "--title Quad --grab-key l key=l@300 key=d@600 key=q@900" --capture-copy \
+        --capture quad --depth-helper "$helper"
+    run layout "--title Quad swap-keys=d,e@300 key=e@1300 key=d@1600 key=q@1900" --capture-copy \
+        --capture quad --depth-helper "$helper"
+}
 lane1 &
 l1=$!
 lane2 &
 l2=$!
 lane3 &
 l3=$!
-wait $l1 $l2 $l3
+lane4 &
+l4=$!
+wait $l1 $l2 $l3 $l4
 
 rc() { cat "$work/$1.rc" 2>/dev/null || echo none; }
 status() { # status NAME WANTED
@@ -339,5 +365,97 @@ for n in right escape; do
     status $n 1
     xrd_lines $n | grep -qx 'xrdome: --capture pick: cancelled'; check "$n: cancels pick" $?
 done
+
+# The pointer: 8x16 pixels, magenta, 2 right and 3 down of its corner is where it
+# points. spot PPM: where the picture in the left eye differs from plain's, in the
+# window's pixels, "<left> <top> <right> <bottom>", then "yes" when its middle is
+# magenta and the right eye shows the same.
+spot() {
+python3 -I - "$work/plain.ppm" "$1" <<'PY'
+import sys
+def load(path):
+    magic, size, maxval, px = open(path, "rb").read().split(b"\n", 3)
+    w, h = map(int, size.split())
+    assert magic == b"P6" and len(px) == w * h * 3, "bad PPM"
+    return w, h, px
+w, h, a = load(sys.argv[1])
+assert (w, h) == load(sys.argv[2])[:2], "sizes differ"
+b = load(sys.argv[2])[2]
+eye = w // 2
+def at(px, x, y):
+    return px[(y * w + x) * 3:(y * w + x) * 3 + 3]
+lit = [(x, y) for y in range(h) for x in range(eye) if at(a, x, y) != b"\0\0\0"]
+x0, x1 = min(p[0] for p in lit), max(p[0] for p in lit) + 1
+y0, y1 = min(p[1] for p in lit), max(p[1] for p in lit) + 1
+diff = [(x, y) for y in range(h) for x in range(eye) if at(a, x, y) != at(b, x, y)]
+if not diff:
+    print("none")
+    sys.exit()
+l, r = min(p[0] for p in diff), max(p[0] for p in diff) + 1
+t, u = min(p[1] for p in diff), max(p[1] for p in diff) + 1
+middle = at(b, (l + r) // 2, (t + u) // 2)
+same = all(at(b, x, y) == at(b, x + eye, y) for y in range(h) for x in range(eye))
+def px(v, lo, hi, size):
+    return round((v - lo) * size / (hi - lo))
+print(px(l, x0, x1, 640), px(t, y0, y1, 360), px(r, x0, x1, 640), px(u, y0, y1, 360),
+      "yes" if middle[0] > 200 and middle[1] < 60 and middle[2] > 200 and same else "no")
+PY
+}
+# spot_at NAME LEFT TOP RIGHT BOTTOM DESCRIPTION: 3 pixels of room for the scaling
+spot_at() {
+    _p=$(spot "$work/$1.ppm")
+    echo "$_p" | awk -v l="$2" -v t="$3" -v r="$4" -v b="$5" '
+        function near(a, b) { return a - b <= 3 && b - a <= 3 }
+        { exit !(NF == 5 && $5 == "yes" && near($1, l) && near($2, t) && near($3, r) && near($4, b)) }'
+    check "$1: $6 ($_p)" $?
+}
+for n in pointer pointer-still pointer-edge pointer-off pointer-hidden pointer-covered; do
+    status $n 0
+    quiet $n
+done
+spot_at pointer 158 87 166 103 "the pointer is in the picture, where it points"
+spot_at pointer-still 158 87 166 103 "also over a window that does not change"
+spot_at pointer-edge 0 0 6 13 "cut off at the window's edge"
+same pointer-off plain "no pointer once it has left the window"
+same pointer-hidden plain "no pointer once the program hides it"
+same pointer-covered plain "no pointer while it is over a window on top"
+
+# A pointer that moves over a still window draws, but sends no frames to the helper.
+status wander3d 0
+quiet wander3d
+a=$(sent paint3d) b=$(sent wander3d)
+[ "${a:-0}" -ge 100 ] && [ "${b:-0}" -ge 10 ] && [ "$b" -lt $((a / 2)) ]
+check "wander3d: a still window under a moving pointer sends $b frames, a painting one $a" $?
+
+# The shortcuts, pressed while the captured window has the focus.
+did() { grep -E '^(depth: (on|off),|zoom: |screen: )' "$work/$1.err"; }
+count() { did "$1" | grep -c "$2"; }
+for n in keys locks hold taken layout; do
+    status $n 0 # by Ctrl+Super+Q
+done
+for n in keys locks; do
+    quiet $n
+    [ "$(did $n)" = "depth: on, strength 2.0%, plane 0.50
+depth: on, strength 1.5%, plane 0.50
+depth: on, strength 2.0%, plane 0.50
+zoom: 0.73
+zoom: 0.80
+screen: head-locked" ]
+    check "$n: each shortcut acts once" $?
+done
+grep -qx "focus $(window keys 1)" "$work/keys.client1"; check "keys: the captured window has the focus" $?
+# apart from Control and Super themselves (0xff..)
+[ "$(grep '^got' "$work/keys.client1" | grep -v '^got 0xff')" = "got 0x64" ]
+check "keys: D alone goes to the window, and no shortcut does" $?
+quiet hold
+[ "$(count hold '^depth: on')" = 1 ] && [ "$(count hold '^depth: off')" = 0 ]
+check "hold: a held Ctrl+Super+D acts once" $?
+[ "$(count hold '^zoom:')" -ge 3 ]; check "hold: a held Ctrl+Super+] goes on zooming" $?
+[ "$(xrd_lines taken)" = "xrdome: note: capture: Ctrl+Super+L is taken by another program" ]
+check "taken: one note names the shortcut" $?
+[ "$(did taken)" = "depth: on, strength 2.0%, plane 0.50" ]; check "taken: the others work" $?
+quiet layout
+[ "$(did layout)" = "depth: on, strength 2.0%, plane 0.50" ]
+check "layout: the shortcuts follow a new keyboard layout" $?
 
 exit $fail

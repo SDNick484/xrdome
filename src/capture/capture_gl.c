@@ -33,9 +33,12 @@ struct xrd_cap_gl {
     void *shm;
     size_t shm_size;
 
+    GLuint cursor;      /* the pointer's image; 0: none yet */
+    int cursor_w, cursor_h;
+
     /* the picture */
     GLuint tex, fbo, vao, prog;
-    GLint u_origin, u_height;
+    GLint u_origin, u_height, u_alpha;
     int w, h;           /* 0 x 0 until the first copy */
     xrd_mip_state mip;
 };
@@ -285,13 +288,32 @@ static void generate_mipmaps(xrd_cap_gl *g)
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-int xrd_cap_gl_copy(xrd_cap_gl *g, char *err, size_t errlen)
+bool xrd_cap_gl_set_cursor(xrd_cap_gl *g, const uint32_t *argb, int w, int h)
+{
+    g->cursor_w = g->cursor_h = 0;
+    if (w <= 0 || h <= 0 || w > g->max_tex || h > g->max_tex)
+        return false;
+    if (!g->cursor)
+        glGenTextures(1, &g->cursor);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glBindTexture(GL_TEXTURE_2D, g->cursor);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, argb);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    g->cursor_w = w;
+    g->cursor_h = h;
+    return true;
+}
+
+/* g->src into the picture, which has its size, and the pointer over it. */
+static void draw(xrd_cap_gl *g, xrd_cap_spot cursor)
 {
     const xrd_cap_pixmap *p = &g->pix;
-    if (!p->id || (!g->direct && !copy_fetch(g)))
-        return 0;
-    if (picture_ensure(g, p->w, p->h, err, errlen) != 0)
-        return -1;
     glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
     glViewport(0, 0, p->w, p->h);
     glDisable(GL_SCISSOR_TEST);
@@ -305,17 +327,47 @@ int xrd_cap_gl_copy(xrd_cap_gl *g, char *err, size_t errlen)
     /* the copy path has already left the border out */
     glUniform2i(g->u_origin, g->direct ? p->x : 0, g->direct ? p->y : 0);
     glUniform1i(g->u_height, p->h);
+    glUniform1i(g->u_alpha, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g->src);
     glBindVertexArray(g->vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (cursor.shown && g->cursor_w > 0) {
+        /* The viewport is the image's place, which may reach out of the
+         * picture. The picture's own alpha stays 1. */
+        glViewport(cursor.x, p->h - cursor.y - g->cursor_h, g->cursor_w, g->cursor_h);
+        glUniform2i(g->u_origin, -cursor.x, -cursor.y);
+        glUniform1i(g->u_alpha, 1);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glBindTexture(GL_TEXTURE_2D, g->cursor);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_BLEND);
+    }
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (xrd_mip_on_frame(&g->mip))
         generate_mipmaps(g);
+}
+
+int xrd_cap_gl_copy(xrd_cap_gl *g, xrd_cap_spot cursor, char *err, size_t errlen)
+{
+    const xrd_cap_pixmap *p = &g->pix;
+    if (!p->id || (!g->direct && !copy_fetch(g)))
+        return 0;
+    if (picture_ensure(g, p->w, p->h, err, errlen) != 0)
+        return -1;
+    draw(g, cursor);
     return 1;
+}
+
+void xrd_cap_gl_redraw(xrd_cap_gl *g, xrd_cap_spot cursor)
+{
+    if (g->pix.id && g->w == g->pix.w && g->h == g->pix.h)
+        draw(g, cursor);
 }
 
 static GLuint compile(GLenum type, const char *const *lines, int n, char *err, size_t errlen)
@@ -365,6 +417,7 @@ static bool make_program(xrd_cap_gl *g, char *err, size_t errlen)
     glUseProgram(0);
     g->u_origin = glGetUniformLocation(g->prog, "u_origin");
     g->u_height = glGetUniformLocation(g->prog, "u_height");
+    g->u_alpha = glGetUniformLocation(g->prog, "u_alpha");
     glGenVertexArrays(1, &g->vao);
     return true;
 }
@@ -398,6 +451,8 @@ void xrd_cap_gl_free(xrd_cap_gl *g)
     shm_drop(g);
     if (g->src)
         glDeleteTextures(1, &g->src);
+    if (g->cursor)
+        glDeleteTextures(1, &g->cursor);
     if (g->fbo)
         glDeleteFramebuffers(1, &g->fbo);
     if (g->tex)

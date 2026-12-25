@@ -160,3 +160,14 @@ xrd_cap_state xrd_cap_next(xrd_cap_state s, xrd_cap_event ev, uint64_t gone_ns, 
     }
     return s;
 }
+
+const xrd_cap_shortcut xrd_cap_shortcuts[XRD_CAP_SHORTCUTS] = {
+    {'d', "Ctrl+Super+D"}, {'-', "Ctrl+Super+-"}, {'=', "Ctrl+Super+="}, {'r', "Ctrl+Super+R"},
+    {'[', "Ctrl+Super+["}, {']', "Ctrl+Super+]"}, {'l', "Ctrl+Super+L"}, {'q', "Ctrl+Super+Q"},
+};
+const size_t xrd_cap_shortcuts_len = XRD_CAP_SHORTCUTS;
+
+bool xrd_cap_key_is_repeat(uint8_t rel_key, uint32_t rel_time, uint8_t key, uint32_t time)
+{
+    return rel_key == key && rel_time == time;
+}
