@@ -169,6 +169,33 @@ static void next_state(void **state)
         assert_int_equal(xrd_cap_next(XRD_CAP_DONE, (xrd_cap_event)ev, S(1), S(2)), XRD_CAP_DONE);
 }
 
+static void shortcuts(void **state)
+{
+    (void)state;
+    static const struct {
+        char key;
+        const char *label;
+    } want[] = {
+        {'d', "Ctrl+Super+D"}, {'-', "Ctrl+Super+-"}, {'=', "Ctrl+Super+="},
+        {'r', "Ctrl+Super+R"}, {'[', "Ctrl+Super+["}, {']', "Ctrl+Super+]"},
+        {'l', "Ctrl+Super+L"}, {'q', "Ctrl+Super+Q"},
+    };
+    assert_int_equal(xrd_cap_shortcuts_len, sizeof want / sizeof want[0]);
+    for (size_t i = 0; i < xrd_cap_shortcuts_len; i++) {
+        assert_int_equal(xrd_cap_shortcuts[i].keysym, want[i].key);
+        assert_string_equal(xrd_cap_shortcuts[i].label, want[i].label);
+    }
+}
+
+static void key_is_repeat(void **state)
+{
+    (void)state;
+    assert_true(xrd_cap_key_is_repeat(40, 1000, 40, 1000));
+    assert_false(xrd_cap_key_is_repeat(41, 1000, 40, 1000));
+    assert_false(xrd_cap_key_is_repeat(40, 999, 40, 1000));
+    assert_false(xrd_cap_key_is_repeat(0, 0, 40, 1000)); /* nothing released yet */
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -180,6 +207,8 @@ int main(void)
         cmocka_unit_test(follow_ordinary_and_largest),
         cmocka_unit_test(settle),
         cmocka_unit_test(next_state),
+        cmocka_unit_test(shortcuts),
+        cmocka_unit_test(key_is_repeat),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

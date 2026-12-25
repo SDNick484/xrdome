@@ -2,8 +2,8 @@
 #define XRD_CAPTURE_RULES_H
 
 /* The decisions of --capture as pure functions: the argument, titles, which
- * window replaces a closed one, settling, and the window's states (sections 4
- * and 5.2 of docs/superpowers/specs/2026-12-25-window-capture-design.md). No
+ * window replaces a closed one, settling, the window's states, and the
+ * shortcuts (sections 4 and 5.2 of docs/superpowers/specs/2026-12-25-window-capture-design.md). No
  * X11 and no GL, so this builds and is tested on every platform. */
 
 #include <stdbool.h>
@@ -67,5 +67,19 @@ typedef enum {
 } xrd_cap_event;
 /* The state after ev. gone_ns: when the window closed, used in XRD_CAP_GONE. */
 xrd_cap_state xrd_cap_next(xrd_cap_state s, xrd_cap_event ev, uint64_t gone_ns, uint64_t now_ns);
+
+/* The keys that work with Ctrl+Super while another window has the focus. All
+ * are ASCII, for which X's keysym and SDL's keycode are the same number. */
+typedef struct {
+    uint32_t keysym;
+    const char *label; /* "Ctrl+Super+D" */
+} xrd_cap_shortcut;
+#define XRD_CAP_SHORTCUTS 8
+extern const xrd_cap_shortcut xrd_cap_shortcuts[XRD_CAP_SHORTCUTS];
+extern const size_t xrd_cap_shortcuts_len;
+
+/* X autorepeat arrives as a release and a press with the same key and time.
+ * True when the press (key, time) after the release (rel_key, rel_time) is one. */
+bool xrd_cap_key_is_repeat(uint8_t rel_key, uint32_t rel_time, uint8_t key, uint32_t time);
 
 #endif
