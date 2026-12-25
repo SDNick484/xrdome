@@ -83,6 +83,9 @@ follows tilt only. The heading drifts slowly (no magnetometer); `R` recentres. `
 | I | Print playback information to stderr (`info:` lines) |
 | Q | Quit |
 
+For a live window (`--capture`), see [Window capture](window-capture.md): it has shortcuts that
+work while the other window has the focus, and pause, seek, and debanding do not apply.
+
 The `zoom:`, `filter:`, `sharpen:` and `depth:` lines are printed only when the value changes
 (not for a press at a limit). `P` also prints the other projection's zoom, since each projection keeps its
 own. In VR180, `Z` prints `zoom mode: magnify (VR180 has no screen mode)`, `L` prints
@@ -139,7 +142,9 @@ zero-copy: any decoder but `no` and the `-copy` ones), `--timing-log PATH`,
 `--sharpen S`, `--fbo-format rgb10|rgba8`, `--dither on|off`, `--deband on|off`,
 `--depth-helper PROGRAM|off` (see [Depth 3D for photos](photos.md#depth-3d-for-photos)), `--no-memory`, `--forget`,
 `--resume`, `--no-resume` (the last four are described under
-[Per-file settings](per-file-settings.md#per-file-settings)).
+[Per-file settings](per-file-settings.md#per-file-settings)), `--capture pick|TITLE|0xID` (a live
+window in place of the file, Linux with X11 only) and `--capture-copy` (copy its pixels through
+the CPU; diagnostic); see [Window capture](window-capture.md).
 
 `--window-size WxH` sets the size of the `--windowed` desktop window in pixels (default
 1280x360; each value 16 to 8192) and `--window-eye left|right` fills the window with one eye

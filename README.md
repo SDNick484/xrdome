@@ -18,6 +18,9 @@ https://github.com/user-attachments/assets/2784a7f1-cfec-43a9-bb9f-51663e81bfd9
 - Plays side-by-side 3D films in 3D (top-bottom 3D films: untested on the glasses).
 - Opens photos and folders of photos (`PageDown` and `PageUp` step through them), and draws a
   photo in 3D from a depth model (`xrdome-tools depth`). Both untested on the glasses.
+- Shows a live window of the desktop, a game for example, in 2D or in 3D from estimated depth
+  (`--capture`, Linux with X11; not in 0.1.0, and not yet run on a real GPU or the glasses:
+  [docs/window-capture.md](docs/window-capture.md)).
 - Detects the format by itself, from metadata, the file name and the frame shape; `P` and `M` fix
   a wrong guess.
 - Remembers the zoom for each file, also after a rename (the layout and the other remembered
@@ -50,6 +53,7 @@ for photos) is documented in [docs/tools.md](docs/tools.md).
 - mpv with libmpv, SDL2, libepoxy, and `ffprobe` from FFmpeg for format detection.
 - [XRLinuxDriver](https://github.com/wheaney/XRLinuxDriver) for head tracking (never linked or
   shipped).
+- For window capture (optional): libxcb, with its composite, damage, xfixes, and shm libraries.
 
 ## Quick start
 
@@ -123,6 +127,7 @@ you saw.
 - [docs/usage.md](docs/usage.md): on the glasses, all keys, flags, the config file, diagnostics.
 - [docs/flat-video.md](docs/flat-video.md): the flat screen, zoom modes, screen lock, curved screen, subtitles.
 - [docs/photos.md](docs/photos.md): photos, depth 3D for photos, depth for films.
+- [docs/window-capture.md](docs/window-capture.md): showing a live window, shortcuts, and limits.
 - [docs/detection.md](docs/detection.md): how the format is detected, and known wrong guesses.
 - [docs/per-file-settings.md](docs/per-file-settings.md): per-file settings and resume.
 - [docs/picture-quality.md](docs/picture-quality.md): viewing comfort, sharpness, debanding, mipmaps, mpv's scalers.
