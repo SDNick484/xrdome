@@ -291,6 +291,19 @@ test('smoke_depth_video', find_program('tests/smoke_depth_video.sh'),
   is_parallel : false,
   timeout : 300)
 
+# A live window under Xvfb: tests/capture_client.c is captured while it
+# paints, resizes, hides, closes, and is replaced. It clicks through XTEST.
+xtest_dep = dependency('xcb-xtest', required : false)
+if have_capture and xtest_dep.found()
+  capture_client = executable('capture_client', 'tests/capture_client.c',
+    include_directories : inc,
+    dependencies : [xrdome_core_dep, capture_deps, xtest_dep])
+  test('smoke_capture', find_program('tests/smoke_capture.sh'),
+    args : [xrdome_exe, capture_client, files('tests/fake_depth_helper.py')],
+    is_parallel : false,
+    timeout : 300)
+endif
+
 # xrdome-pose-viture: a separate MIT program that reads VITURE's SDK (never
 # linked: loaded at run time) and sends the pose to xrdome as OpenTrack UDP.
 # Built only with -Dviture_sdk_include=PATH to VITURE's headers.
