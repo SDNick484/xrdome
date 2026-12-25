@@ -65,8 +65,8 @@ xrdome --capture "title"       the one window whose title contains the text (any
 xrdome --capture 0x3a00007     by X window id
 ```
 
-`--capture` replaces the file argument; giving both is an error. (The conversation called it `--window`; that name
-is too close to the existing `--windowed`, `--window-size`, and `--window-eye`.)
+`--capture` replaces the file argument; giving both is an error. (`--window` would be too close to the
+existing `--windowed`, `--window-size`, and `--window-eye`.)
 
 - **Choosing.** The window is chosen before the glasses switch to SBS, because the switch can move windows. A title
   that matches no window, or several, prints the candidates with their ids and exits 1. The desktop itself and
@@ -103,13 +103,14 @@ which print `capture: no such control for a live window`.
 | Resized or made fullscreen | Followed; the last picture stays up until the new size has one |
 | Minimized, or on another workspace | The last picture stays, and depth stops |
 | Shown again | Continues |
-| Closed, and the same application has or opens another window within 3 s | That window is followed |
+| Closed, and the same application opened a new window within 3 s before or after | That window is followed |
 | Closed, and no such window appears | xrdome exits 0 and restores the glasses' mode |
 | A launcher stays open beside the game's window | Not followed; capture the game's window |
 
 Some games replace their window when they go fullscreen, so a closed window is not yet the end. "The same
 application" means the same process id (`_NET_WM_PID`) or the same `WM_CLASS`, and an ordinary visible top-level
-window; the largest wins. The last picture stays up during the wait, and the glasses stay in SBS.
+window; the largest wins. A window that was already open longer is never picked, so closing one browser window does
+not show another. The last picture stays up during the wait, and the glasses stay in SBS.
 
 ## 5. Architecture
 
@@ -182,7 +183,7 @@ Each of 2 to 5 is one PR.
   shown, replaced, closed) as pure functions.
 - **Under Xvfb, with the fallback path:** a small X client is captured, and a dumped frame has its colours the right
   way up. Then a resize, a hide and show, a close (exit 0 after the wait), a window replaced by
-  another of the same application, a window that disappears during start, and a pointer over
+  a new one of the same application, an older window of the same application (not followed), a window that disappears during start, and a pointer over
   and off the window. With `fake_depth_helper.py`, 3D shifts the eyes, and a still window stops sending frames after the settling time, with its depth matching the last picture.
 - **Regression:** the existing smoke tests pass unchanged after step 2, and a film's `--timing-log` on the laptop
   matches the one before.
