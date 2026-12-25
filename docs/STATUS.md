@@ -1750,7 +1750,7 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   class; titles that match none or two; a window gone before or during the start; 3D with the fake
   helper, and few frames sent once the window is still; `pick` with a click, the right button, and
   Escape.
-- Checked once by hand in an `archlinux:latest` container under Xvfb, with marco 1.28 (MATE's window
+- Checked once by hand in an `archlinux:latest` container under Xvfb, with marco 1.29 (MATE's window
   manager, `--composite`) and with openbox: choosing by title and by a click on the title bar,
   minimising and restoring, starting while minimised, a replaced window, and refusing the desktop.
 - Owner's hardware steps, **not yet run**, on the laptop:
