@@ -3,6 +3,7 @@
 #endif
 
 #include "config.h"
+#include "capture/rules.h"
 #include "devices.h"
 #include "platform/exepath.h"
 #include "platform/platform.h"
@@ -429,7 +430,7 @@ int xrd_config_parse_args(xrd_config *c, int argc, char **argv, char *err, size_
            OPT_FBO_FORMAT, OPT_DITHER, OPT_NO_MEMORY, OPT_FORGET, OPT_RESUME, OPT_NO_RESUME,
            OPT_PACKING, OPT_ZOOM_MODE, OPT_SCREEN, OPT_MIPMAP, OPT_DEBAND, OPT_SCREEN_CURVE,
            OPT_SBS_SWITCH, OPT_MPV_SCALE, OPT_SHARPEN, OPT_HWDEC_NAME, OPT_DEPTH_HELPER,
-           OPT_WINDOW_SIZE, OPT_WINDOW_EYE };
+           OPT_WINDOW_SIZE, OPT_WINDOW_EYE, OPT_CAPTURE, OPT_CAPTURE_COPY };
     static const struct option longopts[] = {
         {"proj", required_argument, NULL, OPT_PROJ},
         {"layout", required_argument, NULL, OPT_LAYOUT},
@@ -471,6 +472,8 @@ int xrd_config_parse_args(xrd_config *c, int argc, char **argv, char *err, size_
         {"screen-curve", required_argument, NULL, OPT_SCREEN_CURVE},
         {"sbs-switch", required_argument, NULL, OPT_SBS_SWITCH},
         {"depth-helper", required_argument, NULL, OPT_DEPTH_HELPER},
+        {"capture", required_argument, NULL, OPT_CAPTURE},
+        {"capture-copy", no_argument, NULL, OPT_CAPTURE_COPY},
         {NULL, 0, NULL, 0},
     };
 
@@ -541,6 +544,16 @@ int xrd_config_parse_args(xrd_config *c, int argc, char **argv, char *err, size_
             break;
         case OPT_HWDEC_NAME:
             rc = parse_hwdec("--hwdec", optarg, c->hwdec, sizeof c->hwdec, err, errlen);
+            break;
+        case OPT_CAPTURE: {
+            xrd_cap_spec spec; /* checked here, used by main */
+            rc = xrd_cap_parse(optarg, &spec, err, errlen);
+            if (rc == 0)
+                rc = set_string("--capture", c->capture, sizeof c->capture, optarg, err, errlen);
+            break;
+        }
+        case OPT_CAPTURE_COPY:
+            c->capture_copy = true;
             break;
         case OPT_WINDOWED:
             c->windowed = true;
@@ -739,6 +752,14 @@ int xrd_config_parse_args(xrd_config *c, int argc, char **argv, char *err, size_
     if (c->press[0] && c->frames == 0) {
         set_err(err, errlen, "--press needs --frames");
         return -1;
+    }
+    if (c->capture[0]) {
+        if (optind < argc) {
+            set_err(err, errlen, "--capture takes no input file (got '%s')", argv[optind]);
+            return -1;
+        }
+        c->file[0] = '\0';
+        return 0;
     }
     if (optind >= argc) {
         set_err(err, errlen, "missing input file");

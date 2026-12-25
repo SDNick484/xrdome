@@ -14,7 +14,9 @@ enum { XRD_WINDOW_EYE_BOTH = 0, XRD_WINDOW_EYE_LEFT, XRD_WINDOW_EYE_RIGHT };
 #define XRD_WINDOW_MAX 8192
 
 typedef struct {
-    char file[4096];
+    char file[4096];       /* "" with --capture */
+    char capture[256];     /* --capture pick|TITLE|0xID: show this live window instead of a file
+                              (xrd_cap_parse accepts it); "" = off */
     char pose[128];        /* default "udp-opentrack:port=4242" */
     char output[64];       /* default "auto" */
     char device[32];       /* default "viture-pro" */
@@ -70,6 +72,8 @@ typedef struct {
     int frames;            /* --frames N: exit 0 after N presented frames
                               once a video frame has been rendered; 0 = off */
     bool mipmap_force;     /* --mipmap-force: mipmaps and trilinear sampling always on */
+    bool capture_copy;     /* --capture-copy: --capture copies pixels through the CPU even where
+                              the direct import works */
     bool mipmap_check;     /* --mipmap-check: exit 1 if a trilinear draw would sample a
                               chain not regenerated for the frame in the texture */
     char dump_frame[4096]; /* --dump-frame PATH: PPM of the last frame; needs --frames */

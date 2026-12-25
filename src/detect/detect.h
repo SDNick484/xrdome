@@ -41,6 +41,12 @@ bool xrd_detect_image_name(const char *path);
 void xrd_detect_resolve(const xrd_detect_given *flags, const xrd_detect_given *record,
                         const xrd_probe *probe, const char *path, xrd_detect *out);
 
+/* For --capture: a live window is a flat mono screen whatever its shape
+ * (source XRD_SRC_FALLBACK) unless flags, which may be NULL, say otherwise.
+ * With the projection given as hequirect and no layout, the layout comes from
+ * the window's aspect, as for a file. */
+void xrd_detect_capture(const xrd_detect_given *flags, double frame_aspect, xrd_detect *out);
+
 /* The "layout only" rows of the shape table for new_proj; used by the P key.
  * With frame_aspect 0: sbs-lr for hequirect, mono for flat. Packing becomes AUTO. */
 void xrd_detect_relayout(double frame_aspect, xrd_proj new_proj,
