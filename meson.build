@@ -77,6 +77,7 @@ front_sources = files(
   'src/driver/xrdriver.c',
   'src/display/sbs.c',
   'src/video/player_mpv.c',
+  'src/video/source_mpv.c',
   'src/video/mpv_scale.c',
   'src/app/controls_keys.c',
   'src/detect/probe.c',
