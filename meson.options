@@ -5,3 +5,6 @@ option('viture_sdk_include', type : 'string', value : '',
 option('tests', type : 'feature', value : 'auto',
   description : 'Build the unit tests, which need cmocka. auto builds them when cmocka is found; ' +
                 'the --version and Xvfb smoke tests need no cmocka and are always defined.')
+option('capture', type : 'feature', value : 'auto',
+  description : 'xrdome --capture: show a live X11 window. Linux only; needs xcb and its composite, ' +
+                'damage, xfixes, and shm libraries. auto builds it when they are found.')

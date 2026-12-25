@@ -17,6 +17,7 @@
 #include "app/depthclient.h"
 #include "app/imagedir.h"
 #include "app/session.h"
+#include "capture/capture.h"
 #include "config.h"
 #include "detect/detect.h"
 #include "detect/probe.h"
@@ -104,6 +105,7 @@ typedef struct {
     xrd_tracker *trk;
     xrd_source src;          /* the picture */
     xrd_player *p;           /* mpv behind src; NULL when another source supplies it */
+    xrd_capture *cap;        /* --capture: the window behind src; NULL for a file */
     xrd_memory *mem;
     const xrd_timing *timing;
     xrd_detect det;          /* detection at start: the sources of proj, layout, packing */
@@ -141,6 +143,12 @@ typedef struct {
     uint64_t vdepth_seen;    /* number of the newest map taken from the ring */
     uint64_t vdepth_taken, vdepth_age_sum, vdepth_age_max; /* maps uploaded, their age in frames */
 } xrd_app;
+
+/* What the picture is, for messages. */
+static const char *kind(const xrd_app *a)
+{
+    return a->cap ? "window" : a->det.image ? "photo" : "film";
+}
 
 /* F of spec 5.3 for the frame now playing: the video texture's (coded) size
  * times the probe's pixel aspect, which counts as 1:1 when the container
@@ -319,7 +327,10 @@ static void print_info(xrd_app *a)
     char sb[64];
     int vw = 0, vh = 0;
     a->src.ops->picture_size(a->src.self, &vw, &vh);
-    fprintf(stderr, "info: file: %s\n", a->cfg->file);
+    if (a->cap)
+        fprintf(stderr, "info: window: %s\n", xrd_capture_title(a->cap));
+    else
+        fprintf(stderr, "info: file: %s\n", a->cfg->file);
     if (a->photos.count > 0)
         fprintf(stderr, "info: photo: %zu of %zu\n", a->photo_index + 1, a->photos.count);
     if (a->p) {
@@ -371,7 +382,7 @@ static void print_info(xrd_app *a)
     int tw, th;
     a->src.ops->texture_size(a->src.self, &tw, &th);
     if (!a->p) {
-        /* no mpv: nothing to say about its scaler */
+        /* a window: mpv does not scale it */
     } else if (!a->cfg->mpv_scale[0]) {
         fprintf(stderr, "info: mpv scale: off\n");
     } else {
@@ -484,7 +495,8 @@ static void depth_load(xrd_app *a)
     a->depth_asked[0] = '\0';
     if (!a->det.image) {
         if (!a->cfg->depth_helper[0])
-            a->depth_why = "a film's depth comes from the depth helper, which is off";
+            a->depth_why = a->cap ? "a window's depth comes from the depth helper, which is off"
+                                  : "a film's depth comes from the depth helper, which is off";
         else
             a->depth_why = a->video_failed ? "the depth helper failed" : NULL;
         return;
@@ -565,12 +577,13 @@ static void video_start(xrd_app *a)
         char sock[256];
         if (xrd_depth_socket_path(sock, sizeof sock) != 0) {
             fprintf(stderr, "xrdome: note: depth helper: no socket path (XDG_RUNTIME_DIR or "
-                            "TMPDIR is too long); the film stays 2D\n");
+                            "TMPDIR is too long); the %s stays 2D\n", kind(a));
             a->video_failed = true;
             return;
         }
         if (!(a->dc = xrd_depthclient_new(sock, a->cfg->depth_helper))) {
-            fprintf(stderr, "xrdome: note: depth helper: out of memory; the film stays 2D\n");
+            fprintf(stderr, "xrdome: note: depth helper: out of memory; the %s stays 2D\n",
+                    kind(a));
             a->video_failed = true;
             return;
         }
@@ -578,14 +591,14 @@ static void video_start(xrd_app *a)
     char name[32], err[512] = "";
     if (xrd_vring_shm_name(name, sizeof name, (long)getpid(), ++a->sink_n) != 0 ||
         !(a->sink = xrd_framesink_new(name, err, sizeof err))) {
-        fprintf(stderr, "xrdome: warning: depth: %s; the film stays 2D\n",
-                err[0] ? err : "no shared-memory name");
+        fprintf(stderr, "xrdome: warning: depth: %s; the %s stays 2D\n",
+                err[0] ? err : "no shared-memory name", kind(a));
         video_failed(a);
         return;
     }
     if (!xrd_depthclient_video(a->dc, name)) {
-        fprintf(stderr, "xrdome: note: depth helper: %s; the film stays 2D\n",
-                xrd_depthclient_error(a->dc));
+        fprintf(stderr, "xrdome: note: depth helper: %s; the %s stays 2D\n",
+                xrd_depthclient_error(a->dc), kind(a));
         video_failed(a);
         return;
     }
@@ -612,7 +625,7 @@ static void video_depth(xrd_app *a)
         return;
     char err[128] = "";
     if (!xrd_renderer_set_depth(a->r, a->vdepth, XRD_VRING_W, XRD_VRING_H, err, sizeof err)) {
-        fprintf(stderr, "xrdome: warning: depth: %s; the film stays 2D\n", err);
+        fprintf(stderr, "xrdome: warning: depth: %s; the %s stays 2D\n", err, kind(a));
         video_failed(a);
         return;
     }
@@ -671,8 +684,8 @@ static void depth_poll(xrd_app *a)
     xrd_dc_event ev;
     while ((ev = xrd_depthclient_poll(a->dc, xrd_now_ns(), &rep)) != XRD_DC_NONE) {
         if (ev == XRD_DC_FAILED && !a->det.image) {
-            fprintf(stderr, "xrdome: note: depth helper: %s; the film stays 2D\n",
-                    xrd_depthclient_error(a->dc));
+            fprintf(stderr, "xrdome: note: depth helper: %s; the %s stays 2D\n",
+                    xrd_depthclient_error(a->dc), kind(a));
             video_failed(a);
             continue;
         }
@@ -682,8 +695,8 @@ static void depth_poll(xrd_app *a)
             if (rep.ok) {
                 fprintf(stderr, "depth: the depth helper reads %s\n", rep.shm);
             } else {
-                fprintf(stderr, "xrdome: note: depth helper: %s; the film stays 2D\n",
-                        rep.error);
+                fprintf(stderr, "xrdome: note: depth helper: %s; the %s stays 2D\n",
+                        rep.error, kind(a));
                 video_failed(a);
             }
             continue;
@@ -746,6 +759,8 @@ static void key_proj(xrd_app *a)
         (a->det.layout_src == XRD_SRC_SHAPE || a->det.layout_src == XRD_SRC_FALLBACK ||
          a->det.layout_src == XRD_SRC_IMAGE)) {
         xrd_detect_relayout(frame_aspect_now(a), c->proj, &c->layout, &c->packing);
+        if (a->cap && c->proj == XRD_PROJ_FLAT)
+            c->layout = XRD_LAYOUT_MONO; /* as it opened: a wide window is not side by side */
         if (a->det.packing_src != XRD_SRC_AUTO)
             c->packing = packing0;
         /* Still a guess, not a choice: it is not saved for the file. */
@@ -756,6 +771,14 @@ static void key_proj(xrd_app *a)
     if (c->layout != layout0 || c->packing != packing0)
         print_layout(a);
     apply_format(a);
+}
+
+/* Pause, seek, and debanding belong to mpv: false, saying so for a window. */
+static bool have_player(const xrd_app *a, bool repeat)
+{
+    if (a->cap && !repeat)
+        fprintf(stderr, "capture: no such control for a live window\n");
+    return a->p != NULL;
 }
 
 /* Spec 6.4 and flat-projection 5.2 to 5.7 keys. Returns true when the key
@@ -770,23 +793,23 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
     case SDLK_q:
         return true;
     case SDLK_SPACE:
-        if (a->p && !k->repeat && !a->det.image) /* a photo has no time to pause or seek in */
+        if (have_player(a, k->repeat) && !k->repeat && !a->det.image) /* a photo has no time to pause or seek in */
             xrd_player_toggle_pause(a->p);
         break;
     case SDLK_LEFT:
-        if (a->p && !a->det.image)
+        if (have_player(a, k->repeat) && !a->det.image)
             xrd_player_seek(a->p, -XRD_SEEK_SMALL_S);
         break;
     case SDLK_RIGHT:
-        if (a->p && !a->det.image)
+        if (have_player(a, k->repeat) && !a->det.image)
             xrd_player_seek(a->p, XRD_SEEK_SMALL_S);
         break;
     case SDLK_UP:
-        if (a->p && !a->det.image)
+        if (have_player(a, k->repeat) && !a->det.image)
             xrd_player_seek(a->p, XRD_SEEK_LARGE_S);
         break;
     case SDLK_DOWN:
-        if (a->p && !a->det.image)
+        if (have_player(a, k->repeat) && !a->det.image)
             xrd_player_seek(a->p, -XRD_SEEK_LARGE_S);
         break;
     case SDLK_PAGEDOWN: /* acted on in the main loop, which owns the player */
@@ -869,7 +892,7 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
             print_keys();
         break;
     case SDLK_b:
-        if (a->p && !k->repeat) {
+        if (have_player(a, k->repeat) && !k->repeat) {
             bool now = !xrd_player_deband(a->p);
             if (!xrd_player_set_deband(a->p, now))
                 fprintf(stderr, "deband: mpv would not change it\n");
@@ -888,7 +911,8 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
     case SDLK_PERIOD:
         if (!a->det.image && (ctl->proj != XRD_PROJ_FLAT || ctl->layout != XRD_LAYOUT_MONO)) {
             if (!k->repeat)
-                fprintf(stderr, "depth: photos and flat mono films only\n");
+                fprintf(stderr, a->cap ? "depth: flat mono windows only\n"
+                                       : "depth: photos and flat mono films only\n");
             break;
         }
         if (k->keysym.sym == SDLK_d && !k->repeat)
@@ -902,8 +926,7 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
         else if (k->keysym.sym == SDLK_PERIOD)
             xrd_controls_plane_nearer(ctl);
         if (a->depth_why && !k->repeat)
-            fprintf(stderr, "depth: none for this %s: %s\n", a->det.image ? "photo" : "film",
-                    a->depth_why);
+            fprintf(stderr, "depth: none for this %s: %s\n", kind(a), a->depth_why);
         break;
     default:
         break;
@@ -1062,6 +1085,25 @@ static void detect_and_start(xrd_app *a, const xrd_config *cfg, xrd_memory *mem,
     a->content_vfov = ss->s.content_vfov;
 }
 
+/* detect_and_start for --capture: no probe and no record, only the flags and
+ * the window's shape. */
+static void capture_and_start(xrd_app *a, const xrd_config *cfg, xrd_memory *mem, xrd_session *ss)
+{
+    memset(mem, 0, sizeof *mem); /* nothing is remembered for a window */
+    int w, h;
+    xrd_capture_window_size(a->cap, &w, &h);
+    xrd_detect_given flags, record;
+    xrd_session_given(cfg, NULL, &flags, &record);
+    xrd_detect_capture(&flags, h > 0 ? (double)w / h : 0.0, &a->det);
+    char line[256];
+    if (xrd_detect_describe(&a->det, line, sizeof line) > 0)
+        fprintf(stderr, "detect: %s\n", line);
+    xrd_session_start(cfg, NULL, &a->det, ss);
+    mem->start = ss->s; /* the P key keeps a guessed layout here */
+    a->content_hfov = ss->s.content_hfov;
+    a->content_vfov = ss->s.content_vfov;
+}
+
 /* PageDown / PageUp (a.nav) in a directory of photos: the settings of the
  * photo that was open are saved, the next one is detected and its record
  * applied like at start, and the player loads it. What is not remembered per
@@ -1127,22 +1169,35 @@ int main(int argc, char **argv)
 
     xrd_app app;
     memset(&app, 0, sizeof app);
+    /* The window is chosen before the glasses switch to SBS, which can move windows. */
+    if (cfg.capture[0]) {
+        xrd_cap_spec spec;
+        char why[8192] = ""; /* a list of windows */
+        if (xrd_cap_parse(cfg.capture, &spec, why, sizeof why) != 0 ||
+            !(app.cap = xrd_capture_open(&spec, why, sizeof why)))
+            return fail("%s", why);
+    }
     /* A directory argument opens its first photo; PageDown / PageUp walk it. */
-    if (xrd_imagedir_is_dir(cfg.file)) {
+    if (!app.cap && xrd_imagedir_is_dir(cfg.file)) {
         if (xrd_imagedir_open(cfg.file, &app.photos, err, sizeof err) != 0)
             return fail("%s", err);
         snprintf(cfg.file, sizeof cfg.file, "%s", app.photos.path[0]);
     }
     xrd_memory mem;
-    memory_load(&mem, &cfg);
     app.cfg = &cfg;
     app.mem = &mem;
     xrd_session ss;
-    detect_and_start(&app, &cfg, &mem, &ss);
+    if (app.cap) {
+        capture_and_start(&app, &cfg, &mem, &ss);
+    } else {
+        memory_load(&mem, &cfg);
+        detect_and_start(&app, &cfg, &mem, &ss);
+    }
 
     xrd_pose_source *pose = xrd_pose_source_create(cfg.pose, err, sizeof err);
     if (!pose) {
         xrd_imagedir_free(&app.photos);
+        xrd_capture_free(app.cap);
         return fail("%s", err);
     }
 
@@ -1385,19 +1440,28 @@ int main(int argc, char **argv)
                                .resume_at = mem.resume ? mem.resume_at : 0.0,
                                .scale = cfg.mpv_scale[0] ? cfg.mpv_scale : NULL,
                                .hwdec = hwdec, .image = app.det.image};
-    p = xrd_player_open_ex(cfg.file, gl_get_proc, x11_display, &popt, err, sizeof err);
-    if (!p) {
+    if (app.cap) {
+        if (xrd_capture_start(app.cap, cfg.capture_copy, err, sizeof err) != 0) {
+            fail("%s", err);
+            goto out;
+        }
+        int cw, ch;
+        xrd_capture_window_size(app.cap, &cw, &ch);
+        fprintf(stderr, "capture: \"%s\" %dx%d (%s)\n", xrd_capture_title(app.cap), cw, ch,
+                xrd_capture_path(app.cap));
+    } else if (!(p = xrd_player_open_ex(cfg.file, gl_get_proc, x11_display, &popt, err,
+                                        sizeof err))) {
         fail("%s", err);
         goto out;
     }
     xrd_session_controls(&ss, &cfg, &ctl);
-    /* A film starts in 2D: its depth needs the helper running beside it (D). */
+    /* A film or a window starts in 2D: its depth needs the helper running beside it (D). */
     if (!app.det.image)
         ctl.depth_on = false;
     app.ctl = &ctl;
     app.trk = trk;
     app.p = p;
-    app.src = xrd_source_mpv(p);
+    app.src = app.cap ? xrd_capture_source(app.cap) : xrd_source_mpv(p);
     app.timing = timing;
     app.r = r;
     if (p)
@@ -1424,6 +1488,7 @@ int main(int argc, char **argv)
     char mip_sizes[256] = ""; /* --mipmap-check: texture sizes drawn trilinearly, in order */
     int mip_w = 0, mip_h = 0;
     int shown_w = 0, shown_h = 0; /* texture size of the last video texture: line */
+    xrd_size_debounce cap_db = {0}; /* --capture: that line waits for a resize to end */
 
     const bool mouse_look = strcmp(pose->name, "null") == 0;
     bool size_dirty = true; /* recompute the per-eye aspect and tans on the next frame */
@@ -1549,6 +1614,15 @@ int main(int argc, char **argv)
             int tw, th;
             src.ops->texture_size(src.self, &tw, &th);
             if (tw != shown_w || th != shown_h) {
+                print_texture(&app);
+                shown_w = tw;
+                shown_h = th;
+            }
+        } else if (app.cap && tex) {
+            int tw, th;
+            src.ops->texture_size(src.self, &tw, &th);
+            if (xrd_size_debounce_step(&cap_db, tw, th, xrd_now_ns(), XRD_MPV_SCALE_SETTLE_NS) &&
+                (tw != shown_w || th != shown_h)) {
                 print_texture(&app);
                 shown_w = tw;
                 shown_h = th;
@@ -1696,6 +1770,7 @@ out:
     free(app.vdepth);
     xrd_timing_close(timing); /* prints the missed-vsync summary */
     xrd_player_free(p);       /* needs the GL context current */
+    xrd_capture_free(app.cap); /* the same */
     xrd_imagedir_free(&app.photos);
     xrd_depthclient_free(app.dc); /* a helper it started keeps running, warm, until idle */
     xrd_renderer_free(r);

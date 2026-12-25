@@ -45,7 +45,7 @@ int xrd_cap_parse(const char *arg, xrd_cap_spec *out, char *err, size_t errlen)
         return 0;
     }
     if (strlen(arg) >= sizeof out->title) {
-        snprintf(err, errlen, "--capture: title too long (max %zu bytes)", sizeof out->title - 1);
+        snprintf(err, errlen, "--capture: title too long (max %d bytes)", (int)sizeof out->title - 1);
         return -1;
     }
     out->kind = XRD_CAP_TITLE;
@@ -91,8 +91,10 @@ void xrd_cap_title_clean(char *title)
     while (*s) {
         size_t n = utf8_len(s);
         bool control = n == 1 ? *s < 0x20 || *s == 0x7f : n == 2 && s[0] == 0xc2 && s[1] < 0xa0;
-        if (n == 0)
-            n = 1, control = true;
+        if (n == 0) {
+            n = 1;
+            control = true;
+        }
         if (control)
             memset(s, '?', n);
         s += n;
