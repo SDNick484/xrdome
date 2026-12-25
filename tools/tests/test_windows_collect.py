@@ -130,6 +130,13 @@ def test_reviewed_custom_passes_and_unreviewed_names_the_package():
     assert c.license_problems(pkg("libmystery", ["custom"]), {"libmystery": "ok"}) == []
 
 
+def test_reviewed_licence_ref_passes_for_its_own_package_only():
+    lic = ["spdx:GPL-2.0-or-later", "LicenseRef-BSDvariant", "LicenseRef-leancrypto"]
+    assert c.license_problems(pkg("leancrypto", lic)) == []
+    assert len(c.license_problems(pkg("other", lic))) == 2
+    assert len(c.license_problems(pkg("leancrypto", lic + ["LicenseRef-new"]))) == 1
+
+
 def test_nonfree_guard():
     c.check_nonfree("configuration: --enable-gpl --enable-version3 --enable-libx264")
     with pytest.raises(c.BundleError, match="nonfree") as e:
