@@ -2,12 +2,13 @@
 #define XRD_CAPTURE_CAPTURE_GL_H
 
 /* The pixels of a captured window: its pixmap, imported as an EGLImage or
- * copied through MIT-SHM, drawn into a texture that meets renderer_gl.h's
- * contract. Private to src/capture/. Every call needs the GL context current;
+ * copied through MIT-SHM, drawn with the pointer over it into a texture that
+ * meets renderer_gl.h's contract. Private to src/capture/. Every call needs the GL context current;
  * errors are values, with their text in err. */
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <xcb/xcb.h>
 
 typedef struct xrd_cap_gl xrd_cap_gl;
@@ -33,9 +34,24 @@ void xrd_cap_gl_free(xrd_cap_gl *g); /* NULL is fine */
 int xrd_cap_gl_attach(xrd_cap_gl *g, const xrd_cap_pixmap *p, char *err, size_t errlen);
 void xrd_cap_gl_detach(xrd_cap_gl *g); /* lets go of the pixmap; the picture stays */
 
-/* Draws the attached pixmap's contents now into the picture. Returns 1, or 0
- * when the X server did not hand them over (attach again), or -1. */
-int xrd_cap_gl_copy(xrd_cap_gl *g, char *err, size_t errlen);
+/* The pointer's image, w x h premultiplied ARGB pixels from the top row.
+ * False, with no image left, when the GPU cannot hold it or it has no size. */
+bool xrd_cap_gl_set_cursor(xrd_cap_gl *g, const uint32_t *argb, int w, int h);
+
+/* Where the pointer's image goes: its top left corner, from the picture's top
+ * left. It may be partly outside. */
+typedef struct {
+    bool shown;
+    int x, y;
+} xrd_cap_spot;
+
+/* Draws the attached pixmap's contents now into the picture, and the pointer
+ * over them. Returns 1, or 0 when the X server did not hand them over (attach
+ * again), or -1. */
+int xrd_cap_gl_copy(xrd_cap_gl *g, xrd_cap_spot cursor, char *err, size_t errlen);
+/* The same for a pointer that changed over a window that did not: without the
+ * X server. Only while the pixmap of the last copy is still attached. */
+void xrd_cap_gl_redraw(xrd_cap_gl *g, xrd_cap_spot cursor);
 
 bool xrd_cap_gl_direct(const xrd_cap_gl *g);      /* importing, not copying through the CPU */
 unsigned xrd_cap_gl_texture(const xrd_cap_gl *g); /* 0 until the first copy */

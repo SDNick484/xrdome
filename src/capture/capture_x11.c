@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <xcb/composite.h>
 #include <xcb/damage.h>
+#include <xcb/xfixes.h>
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h> /* xcb_poll_for_reply */
 
@@ -89,6 +90,22 @@ struct xrd_capture {
 
     xrd_cap_settle settle;
     unsigned long serial;
+
+    /* The pointer. Nothing here waits for the server: a request is sent, and
+     * its reply taken in a later loop, once it is there. */
+    uint8_t cursor_event;   /* 0: no XFixes, so no pointer in the picture */
+    xcb_window_t parent;    /* of the captured window */
+    bool place_asked;
+    xcb_query_pointer_cookie_t place_parent, place_win; /* asked in this order */
+    bool over;              /* the captured window is the one under the pointer */
+    int px, py;             /* where on it */
+    bool image_stale, image_asked;
+    xcb_xfixes_get_cursor_image_cookie_t image;
+    bool visible;           /* the image has something to see */
+    int hot_x, hot_y;
+    bool redraw;            /* the image changed since the last draw */
+    xrd_cap_spot drawn;     /* in the picture now */
+
     char err[256];
 };
 
@@ -609,6 +626,101 @@ static bool choose(xrd_capture *c, const xrd_cap_spec *spec, win_info *out, char
     return false;
 }
 
+/* ---- the pointer ---------------------------------------------------------------- */
+
+/* What is known or asked about the pointer's place no longer holds: the window
+ * is hidden, or gone. */
+static void pointer_forget(xrd_capture *c)
+{
+    if (c->place_asked) {
+        xcb_discard_reply(c->x, c->place_parent.sequence);
+        xcb_discard_reply(c->x, c->place_win.sequence);
+    }
+    c->place_asked = false;
+    c->over = false;
+}
+
+/* The reply to a request once it is there: false while it is not. NULL in
+ * *reply when the server answered with an error. */
+static bool answered(xrd_capture *c, unsigned sequence, void **reply)
+{
+    xcb_generic_error_t *e = NULL;
+    *reply = NULL;
+    if (!xcb_poll_for_reply(c->x, sequence, reply, &e))
+        return false;
+    free(e);
+    return true;
+}
+
+/* r: NULL when no pointer is shown at all, which the server calls an error. */
+static void take_image(xrd_capture *c, const xcb_xfixes_get_cursor_image_reply_t *r)
+{
+    size_t n = r ? (size_t)r->width * r->height : 0;
+    const uint32_t *px = r ? xcb_xfixes_get_cursor_image_cursor_image(r) : NULL;
+    /* Programs hide the pointer with an empty image. */
+    bool visible = false;
+    for (size_t i = 0; i < n && n <= r->length && !visible; i++)
+        visible = px[i] >> 24 != 0;
+    c->redraw = c->redraw || visible || c->visible;
+    c->visible = visible && xrd_cap_gl_set_cursor(c->gl, px, r->width, r->height);
+    c->hot_x = visible ? r->xhot : 0;
+    c->hot_y = visible ? r->yhot : 0;
+}
+
+/* Once per loop: takes the answers that have arrived, and asks again. So the
+ * pointer in the picture is about one frame behind, and no loop waits. */
+static void pointer_step(xrd_capture *c)
+{
+    if (!c->cursor_event)
+        return;
+    void *reply;
+    if (c->image_asked && answered(c, c->image.sequence, &reply)) {
+        c->image_asked = false;
+        take_image(c, reply);
+        free(reply);
+    }
+    if (c->image_stale && !c->image_asked) {
+        c->image = xcb_xfixes_get_cursor_image(c->x);
+        c->image_asked = true;
+        c->image_stale = false;
+    }
+    if (c->place_asked && answered(c, c->place_win.sequence, &reply)) {
+        /* Asked before the other one, so this answer is here too. The parent's
+         * child under the pointer is the captured window only when no other
+         * window covers it there. */
+        xcb_query_pointer_reply_t *p = xcb_query_pointer_reply(c->x, c->place_parent, NULL);
+        const xcb_query_pointer_reply_t *w = reply;
+        c->place_asked = false;
+        c->over = p && w && w->same_screen && p->child == c->win.id;
+        c->px = w ? w->win_x : 0;
+        c->py = w ? w->win_y : 0;
+        free(p);
+        free(reply);
+    }
+    if (!c->place_asked && c->state == XRD_CAP_LIVE) {
+        c->place_parent = xcb_query_pointer(c->x, c->parent);
+        c->place_win = xcb_query_pointer(c->x, c->win.id);
+        c->place_asked = true;
+    }
+}
+
+/* Where the pointer's image belongs in the picture now. */
+static xrd_cap_spot pointer_spot(const xrd_capture *c)
+{
+    /* the window's X border is not in the picture */
+    if (!c->over || !c->visible || c->px < 0 || c->py < 0 || c->px >= c->win.w ||
+        c->py >= c->win.h)
+        return (xrd_cap_spot){.shown = false};
+    return (xrd_cap_spot){.shown = true, .x = c->px - c->hot_x, .y = c->py - c->hot_y};
+}
+
+/* The picture shows the pointer in another place or shape than at. */
+static bool pointer_moved(const xrd_capture *c, xrd_cap_spot at)
+{
+    return at.shown != c->drawn.shown ||
+           (at.shown && (c->redraw || at.x != c->drawn.x || at.y != c->drawn.y));
+}
+
 /* ---- the captured window -------------------------------------------------------- */
 
 /* Starts to watch w, which becomes the captured window. False, with nothing
@@ -627,10 +739,12 @@ static bool watch(xrd_capture *c, const xrd_cap_win *w)
         xcb_damage_create_checked(c->x, damage, w->id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
     xcb_get_window_attributes_cookie_t ac = xcb_get_window_attributes(c->x, w->id);
     xcb_get_geometry_cookie_t gc = xcb_get_geometry(c->x, w->id);
+    xcb_query_tree_cookie_t tc = xcb_query_tree(c->x, w->id);
     bool ev_ok = ok_void(c->x, ev), red_ok = ok_void(c->x, red), dmg_ok = ok_void(c->x, dmg);
     xcb_get_window_attributes_reply_t *a = xcb_get_window_attributes_reply(c->x, ac, NULL);
     xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c->x, gc, NULL);
-    bool ok = ev_ok && red_ok && dmg_ok && a && g;
+    xcb_query_tree_reply_t *t = xcb_query_tree_reply(c->x, tc, NULL);
+    bool ok = ev_ok && red_ok && dmg_ok && a && g && t;
     if (ok) {
         c->win = *w;
         c->win.w = g->width;
@@ -639,6 +753,7 @@ static bool watch(xrd_capture *c, const xrd_cap_win *w)
         c->mapped = a->map_state == XCB_MAP_STATE_VIEWABLE;
         c->damage = damage;
         c->damaged = false;
+        c->parent = t->parent;
     } else {
         uint32_t none = 0;
         if (dmg_ok)
@@ -650,6 +765,7 @@ static bool watch(xrd_capture *c, const xrd_cap_win *w)
     }
     free(a);
     free(g);
+    free(t);
     return ok;
 }
 
@@ -659,6 +775,7 @@ static void detach(xrd_capture *c)
         xrd_cap_gl_detach(c->gl);
     c->attached = c->need_attach = false;
     c->wait_ns = 0;
+    pointer_forget(c);
 }
 
 /* The window has another pixmap: it is attached before the next copy. What was
@@ -700,6 +817,10 @@ static void handle_event(xrd_capture *c, const xcb_generic_event_t *ev, uint64_t
             c->damaged = true;
         return;
     }
+    if (c->cursor_event && ev->response_type == c->cursor_event) {
+        c->image_stale = true;
+        return;
+    }
     switch (ev->response_type) {
     case XCB_CONFIGURE_NOTIFY: {
         const xcb_configure_notify_event_t *e = (const void *)ev;
@@ -720,6 +841,12 @@ static void handle_event(xrd_capture *c, const xcb_generic_event_t *ev, uint64_t
             c->mapped = true;
             update_state(c, true, now);
         }
+        break;
+    }
+    case XCB_REPARENT_NOTIFY: { /* a window manager came or went */
+        const xcb_reparent_notify_event_t *e = (const void *)ev;
+        if (live && e->event == c->win.id && e->window == c->win.id)
+            c->parent = e->parent;
         break;
     }
     case XCB_VISIBILITY_NOTIFY: {
@@ -837,8 +964,9 @@ static int attach_if_needed(xrd_capture *c, uint64_t now)
     return rc < 0 ? -1 : 0;
 }
 
-/* Draws the window into the picture when it changed. Returns 1 when it did,
- * 0 when there was nothing to do, -1 with the reason in c->err. */
+/* Draws the window into the picture when it or the pointer changed. Returns 1
+ * when the window did, 0 when at most the pointer did, -1 with the reason in
+ * c->err. */
 static int refresh(xrd_capture *c, uint64_t now)
 {
     if (attach_if_needed(c, now) != 0)
@@ -864,8 +992,15 @@ static int refresh(xrd_capture *c, uint64_t now)
      * picture stays for a moment. At the start there is none to keep. */
     bool waited = c->wait_ns && now - c->wait_ns >= RESIZE_WAIT_NS;
     bool changed = c->damaged || waited || !c->copied_once;
-    if (!changed && (!again || c->wait_ns))
+    const xrd_cap_spot at = pointer_spot(c);
+    if (!changed && ((!again && !pointer_moved(c, at)) || c->wait_ns))
         return 0;
+    c->drawn = at;
+    c->redraw = false;
+    if (!changed && !again) {
+        xrd_cap_gl_redraw(c->gl, at);
+        return 0;
+    }
     if (changed) {
         /* before the copy, so that a change during it is reported again */
         xcb_damage_subtract(c->x, c->damage, XCB_NONE, XCB_NONE);
@@ -879,7 +1014,7 @@ static int refresh(xrd_capture *c, uint64_t now)
         c->damaged = false;
         c->wait_ns = 0;
     }
-    int rc = xrd_cap_gl_copy(c->gl, c->err, sizeof c->err);
+    int rc = xrd_cap_gl_copy(c->gl, at, c->err, sizeof c->err);
     if (rc > 0) {
         c->copied_once = true;
     } else if (rc == 0) {
@@ -906,6 +1041,7 @@ static int src_update(void *self)
             look_for_replacement(c, now);
     }
     c->state = xrd_cap_next(c->state, XRD_CAP_EV_TICK, c->gone_ns, now);
+    pointer_step(c);
     int drawn = c->state == XRD_CAP_LIVE ? refresh(c, now) : 0;
     if (drawn < 0)
         return -1;
@@ -1009,6 +1145,27 @@ static bool have_extensions(xrd_capture *c, char *err, size_t errlen)
     return ok;
 }
 
+/* Asks to be told when the pointer's shape changes. DAMAGE needs XFixes, so a
+ * server without it is not expected. */
+static void watch_cursor(xrd_capture *c)
+{
+    const xcb_query_extension_reply_t *fix = xcb_get_extension_data(c->x, &xcb_xfixes_id);
+    xcb_xfixes_query_version_reply_t *v =
+        fix && fix->present
+            ? xcb_xfixes_query_version_reply(c->x, xcb_xfixes_query_version(c->x, 4, 0), NULL)
+            : NULL;
+    if (v) {
+        c->cursor_event = (uint8_t)(fix->first_event + XCB_XFIXES_CURSOR_NOTIFY);
+        xcb_xfixes_select_cursor_input(c->x, c->root,
+                                       XCB_XFIXES_CURSOR_NOTIFY_MASK_DISPLAY_CURSOR);
+        c->image_stale = true;
+    } else {
+        fprintf(stderr, "xrdome: note: capture: the X server has no XFIXES extension; the pointer "
+                        "is not shown\n");
+    }
+    free(v);
+}
+
 xrd_capture *xrd_capture_open(const xrd_cap_spec *spec, char *err, size_t errlen)
 {
     xrd_capture *c = calloc(1, sizeof *c);
@@ -1057,6 +1214,7 @@ int xrd_capture_start(xrd_capture *c, bool force_copy, char *err, size_t errlen)
     c->gl = xrd_cap_gl_new(c->x, force_copy, err, errlen);
     if (!c->gl)
         return -1;
+    watch_cursor(c);
     handle_events(c);
     if (c->state == XRD_CAP_LIVE) { /* so that the path is known */
         if (attach_if_needed(c, xrd_now_ns()) != 0) {
