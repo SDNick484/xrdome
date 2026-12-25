@@ -175,7 +175,7 @@ only). The Gentoo, Arch, and Debian packages gain the dependencies, and the ebui
 5. **Documentation and packages.**
 6. **Glasses run with the owner.** Issue #74 comes before this step, so that video depth is known good on a film.
 
-Each of 2 to 5 is one PR.
+Each of 2 to 5 is one PR. On 2026-12-25 the owner chose to build 2 to 5 before step 1's laptop result.
 
 ## 7. Tests
 

@@ -14,11 +14,14 @@ Xvfb for tests.
 
 **Spec:** `docs/superpowers/specs/2026-12-25-window-capture-design.md`. Section numbers below are the spec's.
 
-Each task is one PR against `main`, and one prompt issue. Task 1 decides whether the rest happens.
+Each task is one PR against `main`, and one prompt issue. On 2026-12-25 the owner chose to build Tasks 2 to 5 before
+Task 1's laptop result is in. Task 3 therefore uses the direct import and keeps it behind one function, so that a
+variant from Task 1 Step 6 can replace it. If every variant tears, the owner decides what happens to the feature.
 
 ```
-1 tearing test (owner) -> 2 source interface -> 3 capture source -> 4 pointer, shortcuts, focus -> 5 docs, packages
-                                                                       #74 (owner) ------------------> 6 glasses run (owner)
+2 source interface -> 3 capture source -> 4 pointer, shortcuts, focus -> 5 docs, packages -.
+1 tearing test (owner) --------------------------------------------------------------------+-> 6 glasses run (owner)
+#74 (owner) -------------------------------------------------------------------------------'
 ```
 
 ## Global Constraints
@@ -80,7 +83,7 @@ Throwaway code, outside the repository, in `~/src/capture-tearing/`. Only its re
 - [ ] **Step 5: Owner points `tear_read` at a real game** and looks for tearing in its window.
 - [ ] **Step 6: If frames tear,** retry with an X sync fence triggered after the damage and waited on before the copy.
   If they still tear, retry with the X server copying the pixmap into one of ours (`xcb_copy_area`) before the
-  import. Record which variant passes: Task 3 uses that one. If none passes, stop and return to the owner.
+  import. Record which variant passes; the capture's import function changes to it. If none passes, stop and return to the owner.
 - [ ] **Step 7: Record** the numbers, the variant, and the Mesa and Xorg versions in `docs/STATUS.md`. Open the PR.
 
 ---
@@ -137,7 +140,7 @@ xrd_source xrd_source_mpv(xrd_player *p);   /* borrows p; the caller still frees
 - Test: `tests/test_config.c`, `tests/test_detect.c`
 
 **Interfaces:**
-- Consumes: `xrd_source` (Task 2), the import variant recorded by Task 1; `xrd_mip_state`, `xrd_video_size_fits` (`player_mpv.h`)
+- Consumes: `xrd_source` (Task 2); `xrd_mip_state`, `xrd_video_size_fits` (`player_mpv.h`)
 - Produces, in `rules.h`:
 
 ```c
@@ -241,7 +244,7 @@ void xrd_capture_free(xrd_capture *c);                /* GL context current if s
 - [ ] **Step 11: Implement `capture_gl.c`.** Decisions that matter:
   - Name the pixmap at start, after every size change, and every time the window is shown. Finish a round trip on the
     capture's connection before the import, because EGL uses SDL's connection.
-  - Import as in the variant Task 1 chose, with `eglGetCurrentDisplay()`. If the extensions are missing or the import
+  - Import directly with `eglGetCurrentDisplay()`, in one function that a variant from Task 1 can replace. If the extensions are missing or the import
     fails, warn once with the spec's text and use MIT-SHM (depth 24 and 32 only; else a fatal error naming the depth).
   - Subtract the damage first, then copy, so that a change during the copy is not lost.
   - The first copy happens at once, without waiting for damage. After a resize, copy at the first damage or after
