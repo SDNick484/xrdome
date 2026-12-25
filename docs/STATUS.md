@@ -1709,6 +1709,23 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
   io.github.sdnick484.xrdome ls files/files` shows one `<size>-<hash>.ini`, and its `path =` line is
   the picker's display name.
 
+## Window capture Task 2: picture-source interface (issue #130, 2026-12-25)
+
+- Plan `docs/superpowers/plans/2026-12-25-window-capture.md` Task 2, spec 5.1. No change in
+  behaviour. `src/video/source.h` holds what `main.c` needs from whatever supplies the picture
+  (`xrd_source`, twelve operations); `src/video/source_mpv.c` puts `xrd_player` behind it.
+- `main.c` keeps the player beside the source for what only a film has: subtitles, the aspect
+  warning, `--mpv-scale`, the hwdec and `mpv:` lines, pause, seek, debanding, position, duration,
+  the codec and frame rate lines of `I`, the mpv version, loading the next photo, and
+  `--frames`' hold at the end. Each use is behind a check for NULL, so a later source can leave
+  the player out. Today it is never NULL.
+- Checked under Xvfb: the smoke scripts' 147 runs of the old and new binaries printed the same
+  stderr, apart from temporary paths, times, and the order of mpv's own log lines (which also
+  varies between runs of the old binary). Runs with `--press` for `I`, pause, seek, `B`, and the
+  format keys matched in the same way.
+- Owner's hardware step, **not yet run**: on the laptop, run the same film with `--timing-log`
+  before and after this change, and compare the missed vsyncs.
+
 ## Decisions
 - Architecture B: one C11 process, libmpv render API + own GL projection pass. meson, cmocka.
 - Pose sources are pluggable; XRLinuxDriver is reached over UDP only. Never link or ship

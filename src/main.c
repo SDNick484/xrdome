@@ -35,6 +35,7 @@
 #include "video/framesink.h"
 #include "video/mpv_scale.h"
 #include "video/player_mpv.h"
+#include "video/source.h"
 
 #define MAX_OUTPUTS 16
 #define WINDOWED_W 1280
@@ -101,7 +102,8 @@ typedef struct {
     const xrd_config *cfg;
     xrd_controls *ctl;
     xrd_tracker *trk;
-    xrd_player *p;
+    xrd_source src;          /* the picture */
+    xrd_player *p;           /* mpv behind src; NULL when another source supplies it */
     xrd_memory *mem;
     const xrd_timing *timing;
     xrd_detect det;          /* detection at start: the sources of proj, layout, packing */
@@ -147,7 +149,7 @@ typedef struct {
 static double frame_aspect_now(const xrd_app *a)
 {
     int vw = 0, vh = 0;
-    xrd_player_video_size(a->p, &vw, &vh);
+    a->src.ops->picture_size(a->src.self, &vw, &vh);
     if (vw <= 0 || vh <= 0)
         return a->det.frame_aspect;
     double sn = 1.0, sd = 1.0;
@@ -178,6 +180,8 @@ static void print_layout(const xrd_app *a)
 static void apply_format(const xrd_app *a)
 {
     const xrd_controls *c = a->ctl;
+    if (!a->p)
+        return;
     xrd_player_set_sub_visible(a->p, c->proj == XRD_PROJ_FLAT && c->layout == XRD_LAYOUT_MONO);
     xrd_player_set_content(a->p, c->layout, a->content_hfov, a->content_vfov);
     xrd_player_set_aspect_warning(a->p, c->proj == XRD_PROJ_HEQUIRECT);
@@ -207,12 +211,12 @@ static const char *mpv_scale_target(const xrd_app *a, int vw, int vh, bool mip_w
 /* View geometry for the current state and the eye size, and the mipmap
  * decision of spec 5.6: mipmaps while the picture is shrunk at the centre.
  * With --mpv-scale, the size of the texture mpv renders into. Returns <0 when
- * the player fails to resize (text via xrd_player_error). */
+ * the player fails to resize (text via the source's error). */
 static int update_view(xrd_app *a, int out_w, int out_h)
 {
     const xrd_controls *c = a->ctl;
     int vw = 0, vh = 0;
-    xrd_player_video_size(a->p, &vw, &vh);
+    a->src.ops->picture_size(a->src.self, &vw, &vh);
     double f = frame_aspect_now(a);
     double pa = xrd_picture_aspect(c->layout, xrd_packing_resolve(c->layout, c->packing, f), f);
     a->out_eye_w = out_w / 2;
@@ -225,10 +229,10 @@ static int update_view(xrd_app *a, int out_w, int out_h)
                                    a->content_hfov, a->content_vfov);
     bool want = a->cfg->mipmap_force || (a->cfg->mipmap && ratio > 1.0f);
     if (want != a->mip_want) {
-        xrd_player_set_mipmaps(a->p, want);
+        a->src.ops->set_mipmaps(a->src.self, want);
         a->mip_want = want;
     }
-    if (a->cfg->mpv_scale[0]) {
+    if (a->p && a->cfg->mpv_scale[0]) {
         int tw, th;
         const char *why = mpv_scale_target(a, vw, vh, want, &tw, &th);
         if (xrd_size_debounce_step(&a->scale_db, tw, th, xrd_now_ns(), XRD_MPV_SCALE_SETTLE_NS) &&
@@ -236,7 +240,7 @@ static int update_view(xrd_app *a, int out_w, int out_h)
             return -1;
         a->scale_why = a->scale_db.w > 0 ? NULL : why ? why : "settling";
     }
-    a->trilinear = want && xrd_player_mipmapped(a->p);
+    a->trilinear = want && a->src.ops->mipmapped(a->src.self);
     return 0;
 }
 
@@ -245,11 +249,11 @@ static int update_view(xrd_app *a, int out_w, int out_h)
 static void print_texture(const xrd_app *a)
 {
     int tw, th;
-    xrd_player_texture_size(a->p, &tw, &th);
+    a->src.ops->texture_size(a->src.self, &tw, &th);
     fprintf(stderr, "video texture: %s %dx%d dither=%s mipmap=%s",
-            xrd_texture_bits_name(xrd_player_texture_bits(a->p)), tw, th,
+            xrd_texture_bits_name(a->src.ops->texture_bits(a->src.self)), tw, th,
             a->cfg->dither ? "on" : "off", a->mip_want ? "on" : "off");
-    if (a->cfg->mpv_scale[0])
+    if (a->p && a->cfg->mpv_scale[0])
         fprintf(stderr, " mpv-scale=%s", a->scale_db.w > 0 ? xrd_player_scale(a->p) : "unused");
     fputc('\n', stderr);
 }
@@ -314,20 +318,21 @@ static void print_info(xrd_app *a)
     bool flat = c->proj == XRD_PROJ_FLAT;
     char sb[64];
     int vw = 0, vh = 0;
-    xrd_player_video_size(a->p, &vw, &vh);
-    const char *codec = xrd_player_codec(a->p);
-    const char *hw = xrd_player_hwdec(a->p);
-    double fps = xrd_player_fps(a->p);
-
+    a->src.ops->picture_size(a->src.self, &vw, &vh);
     fprintf(stderr, "info: file: %s\n", a->cfg->file);
     if (a->photos.count > 0)
         fprintf(stderr, "info: photo: %zu of %zu\n", a->photo_index + 1, a->photos.count);
-    fprintf(stderr, "info: video: %s %dx%d", codec[0] ? codec : "unknown codec", vw, vh);
-    if (fps > 0.0)
-        fprintf(stderr, " %.3f fps\n", fps);
-    else
-        fprintf(stderr, " unknown fps\n");
-    fprintf(stderr, "info: hwdec: %s\n", hw[0] ? hw : "unknown");
+    if (a->p) {
+        const char *codec = xrd_player_codec(a->p);
+        const char *hw = xrd_player_hwdec(a->p);
+        double fps = xrd_player_fps(a->p);
+        fprintf(stderr, "info: video: %s %dx%d", codec[0] ? codec : "unknown codec", vw, vh);
+        if (fps > 0.0)
+            fprintf(stderr, " %.3f fps\n", fps);
+        else
+            fprintf(stderr, " unknown fps\n");
+        fprintf(stderr, "info: hwdec: %s\n", hw[0] ? hw : "unknown");
+    }
     fprintf(stderr, "info: projection: %s (%s)\n", xrd_value_proj_name(c->proj),
             src_text(a->det.proj_src, a->det.proj_token, a->proj_keyed, sb, sizeof sb));
     fprintf(stderr, "info: layout: %s (%s)\n", xrd_value_layout_name(c->layout),
@@ -364,8 +369,10 @@ static void print_info(xrd_app *a)
     else
         print_depth(c, "info: ");
     int tw, th;
-    xrd_player_texture_size(a->p, &tw, &th);
-    if (!a->cfg->mpv_scale[0]) {
+    a->src.ops->texture_size(a->src.self, &tw, &th);
+    if (!a->p) {
+        /* no mpv: nothing to say about its scaler */
+    } else if (!a->cfg->mpv_scale[0]) {
         fprintf(stderr, "info: mpv scale: off\n");
     } else {
         const char *name = xrd_player_scale(a->p);
@@ -377,9 +384,10 @@ static void print_info(xrd_app *a)
             fprintf(stderr, "info: mpv scale: %s, %dx%d to %dx%d%s\n", name, vw, vh, tw, th, dumb);
     }
     fprintf(stderr, "info: texture: %s %dx%d dither=%s\n",
-            xrd_texture_bits_name(xrd_player_texture_bits(a->p)), tw, th,
+            xrd_texture_bits_name(a->src.ops->texture_bits(a->src.self)), tw, th,
             a->cfg->dither ? "on" : "off");
-    fprintf(stderr, "info: deband: %s\n", xrd_player_deband(a->p) ? "on" : "off");
+    if (a->p)
+        fprintf(stderr, "info: deband: %s\n", xrd_player_deband(a->p) ? "on" : "off");
     fprintf(stderr, "info: frames: %lu presented, %u missed vsyncs\n", a->frames,
             xrd_timing_missed_vsyncs(a->timing));
 }
@@ -639,7 +647,7 @@ static void video_step(xrd_app *a, xrd_timing *timing, unsigned tex)
         video_start(a);
     if (!a->sink)
         return;
-    xrd_framesink_step(a->sink, tex, xrd_player_frame_serial(a->p), t0);
+    xrd_framesink_step(a->sink, tex, a->src.ops->frame_serial(a->src.self), t0);
     video_depth(a);
     if (!a->sink) /* the upload failed: video_failed stopped it */
         return;
@@ -713,7 +721,7 @@ static void depth_fits(xrd_app *a)
         return;
     a->depth_checked = true;
     int vw = 0, vh = 0;
-    xrd_player_video_size(a->p, &vw, &vh);
+    a->src.ops->picture_size(a->src.self, &vw, &vh);
     if (xrd_depth_aspect_matches(a->depth_w, a->depth_h, vw, vh))
         return;
     fprintf(stderr, "xrdome: warning: the depth (%dx%d) does not fit the picture shown (%dx%d): "
@@ -762,23 +770,23 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
     case SDLK_q:
         return true;
     case SDLK_SPACE:
-        if (!k->repeat && !a->det.image) /* a photo has no time to pause or seek in */
+        if (a->p && !k->repeat && !a->det.image) /* a photo has no time to pause or seek in */
             xrd_player_toggle_pause(a->p);
         break;
     case SDLK_LEFT:
-        if (!a->det.image)
+        if (a->p && !a->det.image)
             xrd_player_seek(a->p, -XRD_SEEK_SMALL_S);
         break;
     case SDLK_RIGHT:
-        if (!a->det.image)
+        if (a->p && !a->det.image)
             xrd_player_seek(a->p, XRD_SEEK_SMALL_S);
         break;
     case SDLK_UP:
-        if (!a->det.image)
+        if (a->p && !a->det.image)
             xrd_player_seek(a->p, XRD_SEEK_LARGE_S);
         break;
     case SDLK_DOWN:
-        if (!a->det.image)
+        if (a->p && !a->det.image)
             xrd_player_seek(a->p, -XRD_SEEK_LARGE_S);
         break;
     case SDLK_PAGEDOWN: /* acted on in the main loop, which owns the player */
@@ -861,7 +869,7 @@ static bool handle_key_action(const SDL_KeyboardEvent *k, xrd_app *a)
             print_keys();
         break;
     case SDLK_b:
-        if (!k->repeat) {
+        if (a->p && !k->repeat) {
             bool now = !xrd_player_deband(a->p);
             if (!xrd_player_set_deband(a->p, now))
                 fprintf(stderr, "deband: mpv would not change it\n");
@@ -1101,7 +1109,7 @@ static int switch_photo(xrd_app *a, xrd_config *cfg, xrd_session *ss, bool *rend
     depth_prefetch(a);
     apply_format(a);
     *rendered = false;
-    return xrd_player_load(a->p, cfg->file, err, errlen);
+    return a->p ? xrd_player_load(a->p, cfg->file, err, errlen) : 0;
 }
 
 int main(int argc, char **argv)
@@ -1389,9 +1397,11 @@ int main(int argc, char **argv)
     app.ctl = &ctl;
     app.trk = trk;
     app.p = p;
+    app.src = xrd_source_mpv(p);
     app.timing = timing;
     app.r = r;
-    xrd_mpv_version_parse(xrd_player_mpv_version(p), &app.mpv_major, &app.mpv_minor);
+    if (p)
+        xrd_mpv_version_parse(xrd_player_mpv_version(p), &app.mpv_major, &app.mpv_minor);
     /* Photos: the depth helper, started on the first request it is needed for. */
     if (app.det.image && cfg.depth_helper[0]) {
         char sock[256];
@@ -1405,10 +1415,10 @@ int main(int argc, char **argv)
     depth_load(&app);
     depth_prefetch(&app);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &app.max_tex);
-    apply_format(&app); /* before the first xrd_player_update */
+    apply_format(&app); /* before the first update */
     xrd_renderer_set_content_fov(r, ss.s.content_hfov, ss.s.content_vfov);
     xrd_renderer_set_dither(r, cfg.dither);
-    if (cfg.frames > 0)
+    if (p && cfg.frames > 0)
         xrd_player_hold_at_end(p);
     int mip_draws = 0;      /* --mipmap-check: draws that wanted trilinear sampling */
     char mip_sizes[256] = ""; /* --mipmap-check: texture sizes drawn trilinearly, in order */
@@ -1448,7 +1458,8 @@ int main(int argc, char **argv)
                 if (display < 0 || ev.display.event != SDL_DISPLAYEVENT_DISCONNECTED)
                     break;
                 if ((int)ev.display.display == display) {
-                    xrd_player_pause(p);
+                    if (p)
+                        xrd_player_pause(p);
                     fprintf(stderr, "xrdome: warning: glasses disconnected, exiting\n");
                     quit = done = glasses_gone = true;
                 } else if ((int)ev.display.display < display) {
@@ -1467,17 +1478,18 @@ int main(int argc, char **argv)
         }
         depth_poll(&app); /* never waits for the helper */
 
-        if (xrd_player_update(p) < 0) {
-            fail("%s", xrd_player_error(p));
+        const xrd_source src = app.src;
+        if (src.ops->update(src.self) < 0) {
+            fail("%s", src.ops->error(src.self));
             goto out;
         }
-        if (xrd_player_finished(p))
+        if (src.ops->finished(src.self))
             break;
 
-        unsigned tex = xrd_player_texture(p);
+        unsigned tex = src.ops->texture(src.self);
         /* After PageDown the texture still holds the old photo until the new
          * one is drawn; those frames are not the new photo's. */
-        const bool shown = tex && xrd_player_file_shown(p);
+        const bool shown = tex && src.ops->shown(src.self);
         if (shown) {
             rendered = true;
             depth_fits(&app);
@@ -1495,21 +1507,23 @@ int main(int argc, char **argv)
         size_dirty = false;
         /* geometry, the mipmap decision and the texture size for this frame */
         if (tex && update_view(&app, out_w, out_h) < 0) {
-            fail("%s", xrd_player_error(p));
+            fail("%s", src.ops->error(src.self));
             goto out;
         }
 
         if (tex && !hwdec_checked) {
-            const char *hw = xrd_player_hwdec(p);
-            fprintf(stderr, "hwdec: %s\n", hw[0] ? hw : "unknown");
+            const char *hw = p ? xrd_player_hwdec(p) : "";
             hwdec_checked = true;
-            fprintf(stderr, "mpv: profile=%s", cfg.mpv_profile);
-            for (int i = 0; i < cfg.mpv_opt_count; i++)
-                fprintf(stderr, " %s", cfg.mpv_opts[i]);
-            fputc('\n', stderr);
+            if (p) {
+                fprintf(stderr, "hwdec: %s\n", hw[0] ? hw : "unknown");
+                fprintf(stderr, "mpv: profile=%s", cfg.mpv_profile);
+                for (int i = 0; i < cfg.mpv_opt_count; i++)
+                    fprintf(stderr, " %s", cfg.mpv_opts[i]);
+                fputc('\n', stderr);
+            }
             print_texture(&app);
-            xrd_player_texture_size(p, &shown_w, &shown_h);
-            if (!xrd_hwdec_is_zero_copy(hw)) {
+            src.ops->texture_size(src.self, &shown_w, &shown_h);
+            if (p && !xrd_hwdec_is_zero_copy(hw)) {
                 /* "not vaapi" on Linux by default: the smoke tests match it. */
                 if (strcmp(hw, hwdec) == 0) /* a "-copy" decoder that was asked for */
                     snprintf(err, sizeof err, "hardware decoding is '%s', not zero-copy", hw);
@@ -1531,9 +1545,9 @@ int main(int argc, char **argv)
                 if (note[0])
                     fprintf(stderr, "xrdome: note: %s\n", note);
             }
-        } else if (tex && cfg.mpv_scale[0]) {
+        } else if (p && tex && cfg.mpv_scale[0]) {
             int tw, th;
-            xrd_player_texture_size(p, &tw, &th);
+            src.ops->texture_size(src.self, &tw, &th);
             if (tw != shown_w || th != shown_h) {
                 print_texture(&app);
                 shown_w = tw;
@@ -1576,11 +1590,11 @@ int main(int argc, char **argv)
             };
             /* --mipmap-check: every draw that wants mipmaps must find a chain
              * generated for the frame in the texture. Without one the draw
-             * falls back to level 0 (trilinear needs xrd_player_mipmapped),
+             * falls back to level 0 (trilinear needs the source's mipmapped),
              * so this checks the player's decisions, not the fallback. */
             if (app.mip_want && cfg.mipmap_check) {
                 int vw, vh;
-                xrd_player_texture_size(p, &vw, &vh);
+                src.ops->texture_size(src.self, &vw, &vh);
                 if (!dp.trilinear) {
                     fprintf(stderr, "xrdome: --mipmap-check: trilinear draw %d samples a %dx%d "
                                     "texture whose mipmaps were not generated for its frame\n",
@@ -1639,7 +1653,7 @@ int main(int argc, char **argv)
         if (cfg.sync_after_swap)
             glFinish(); /* diagnostic: wait here for a driver that blocks on vsync later */
         uint64_t post_swap_ns = xrd_now_ns();
-        xrd_player_report_swap(p);
+        src.ops->after_swap(src.self);
         if (tex)
             app.frames++;
         if (tex) /* timing starts with the first video frame, like --frames */

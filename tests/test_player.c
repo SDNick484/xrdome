@@ -10,6 +10,7 @@
 
 #include "render/projection.h"
 #include "video/player_mpv.h"
+#include "video/source.h"
 
 static void size_fits_within_limit(void **state)
 {
@@ -354,6 +355,28 @@ static void mip_turned_off_invalidates(void **state)
     assert_true(s.valid);
 }
 
+/* main.c calls every op without a check, so mpv's source must fill them all. */
+static void source_mpv_fills_every_op(void **state)
+{
+    (void)state;
+    int dummy = 0; /* never dereferenced: no op is called */
+    const xrd_source s = xrd_source_mpv((xrd_player *)&dummy);
+    assert_ptr_equal(s.self, &dummy);
+    assert_non_null(s.ops);
+    assert_non_null(s.ops->update);
+    assert_non_null(s.ops->finished);
+    assert_non_null(s.ops->after_swap);
+    assert_non_null(s.ops->texture);
+    assert_non_null(s.ops->texture_size);
+    assert_non_null(s.ops->texture_bits);
+    assert_non_null(s.ops->picture_size);
+    assert_non_null(s.ops->frame_serial);
+    assert_non_null(s.ops->shown);
+    assert_non_null(s.ops->set_mipmaps);
+    assert_non_null(s.ops->mipmapped);
+    assert_non_null(s.ops->error);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -384,6 +407,7 @@ int main(void)
         cmocka_unit_test(mip_resize_invalidates_until_next_frame),
         cmocka_unit_test(mip_turned_on_over_a_frame_generates_at_once),
         cmocka_unit_test(mip_turned_off_invalidates),
+        cmocka_unit_test(source_mpv_fills_every_op),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }
