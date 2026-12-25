@@ -219,6 +219,15 @@ REVIEWED_CUSTOM = {
     "libx264": "GPL-2.0-or-later (x264)",
 }
 
+# The same for a licence that a package names itself (SPDX's LicenseRef-...): the name
+# passes for that package only, once a person has read the text it stands for.
+REVIEWED_REFS = {
+    # LicenseRef-BSDvariant: LICENSE.bsd, BSD-3-Clause's three conditions, worded for one author.
+    # LicenseRef-leancrypto: LICENSE, which lists the origin of derived files: public domain, CC0,
+    # MIT, ISC, BSD, Apache-2.0, and GPL.
+    "leancrypto": {"licenseref-bsdvariant", "licenseref-leancrypto"},
+}
+
 
 def license_problems(pkg: Package, reviewed: dict[str, str] = REVIEWED_CUSTOM) -> list[str]:
     """Why this package's licence field is not known to be open source (empty: it is)."""
@@ -237,7 +246,7 @@ def license_problems(pkg: Package, reviewed: dict[str, str] = REVIEWED_CUSTOM) -
         text = text.replace("(", " ( ").replace(")", " ) ")
         for tok in text.split():
             tok = re.sub(r"^spdx:", "", tok)
-            if tok in OPERATORS:
+            if tok in OPERATORS or tok in REVIEWED_REFS.get(pkg.short, ()):
                 continue
             if not OPEN_RE.match(tok):
                 problems.append(f"{pkg.name}: licence '{entry}' is not known to be open source "
