@@ -2,12 +2,13 @@
  * (red, green, blue, white, by rows from the top left), painted every 16 ms.
  *
  *   capture_client [--title T] [--class C] [--size WxH] [--border N] [--static]
- *                  [--go FILE] [ACTION@MS ...]
+ *                  [--go FILE] [--grab-key NAME] [ACTION@MS ...]
  *
  * --border gives the window a yellow X border of N pixels (default none).
  * --static paints once. Prints "window 0xID" for each window it opens, once
  * that window is painted, and "closed SECONDS" (the wall clock, just before)
- * when it has destroyed one. ACTIONs run
+ * when it has destroyed one. --grab-key takes Ctrl+Super+NAME before the window
+ * opens. "got SYMBOL" reports each key pressed in the window. ACTIONs run
  * at MS milliseconds after the start, or after FILE appears with --go:
  *
  *   resize=WxH  move=X,Y  unmap  map  close
@@ -17,6 +18,16 @@
  *   flip        paint the quadrants in the opposite order from now on
  *   click=B     move the pointer to the window's middle and click button B
  *   escape      press Escape
+ *   pointer=X,Y move the pointer there, from the window's top left corner, and
+ *               give the window its own: magenta, 8x16, its hotspot at 2,3
+ *   hide-pointer  give the window an empty one, as games do
+ *   wander      keep the pointer moving over the window from now on
+ *   key=NAME    press Ctrl+Super+NAME; NAME is a symbol such as d or minus
+ *   hold-key=NAME,MS  the same, and let go after MS milliseconds
+ *   tap=NAME    press NAME alone
+ *   locks       press Caps Lock and Num Lock
+ *   swap-keys=A,B  exchange what two keys give, as another layout does
+ *   print-focus print "focus 0xID"
  *
  * It runs until it is killed; after close it stays, without a window. */
 #include <stdbool.h>
@@ -34,7 +45,7 @@
 #define FRAME_NS 16000000ull
 
 typedef struct {
-    char name[32];
+    char name[32], arg[32];
     int a, b;
     uint64_t at_ns;
     bool done;
@@ -89,7 +100,8 @@ static void paint(void)
 static xcb_window_t make_window(int x0, int y0, bool cover)
 {
     xcb_window_t w = xcb_generate_id(x);
-    uint32_t v[] = {scr->black_pixel, 0xffff00, cover, XCB_EVENT_MASK_EXPOSURE};
+    uint32_t v[] = {scr->black_pixel, 0xffff00, cover,
+                    XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_KEY_PRESS};
     xcb_create_window(x, scr->root_depth, w, scr->root, (int16_t)x0, (int16_t)y0,
                       (uint16_t)width, (uint16_t)height, (uint16_t)border,
                       XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual,
@@ -122,7 +134,27 @@ static void fake(uint8_t type, uint8_t detail)
     xcb_test_fake_input(x, type, detail, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
 }
 
-static uint8_t escape_code(void)
+static const struct {
+    const char *name;
+    xcb_keysym_t sym;
+} symbols[] = {
+    {"Escape", 0xff1b}, {"Control_L", 0xffe3}, {"Super_L", 0xffeb}, {"Caps_Lock", 0xffe5},
+    {"Num_Lock", 0xff7f}, {"minus", '-'}, {"equal", '='}, {"bracketleft", '['},
+    {"bracketright", ']'},
+};
+
+/* The symbol called name: one of the above, or a letter. */
+static xcb_keysym_t symbol(const char *name)
+{
+    for (size_t i = 0; i < sizeof symbols / sizeof symbols[0]; i++)
+        if (!strcmp(name, symbols[i].name))
+            return symbols[i].sym;
+    if (!name[0] || name[1])
+        die("unknown key");
+    return (xcb_keysym_t)name[0];
+}
+
+static xcb_get_keyboard_mapping_reply_t *keymap(void)
 {
     const xcb_setup_t *s = xcb_get_setup(x);
     xcb_get_keyboard_mapping_reply_t *m = xcb_get_keyboard_mapping_reply(
@@ -130,23 +162,87 @@ static uint8_t escape_code(void)
                                     (uint8_t)(s->max_keycode - s->min_keycode + 1)), NULL);
     if (!m)
         die("no keyboard mapping");
+    return m;
+}
+
+/* The key that gives sym now. */
+static uint8_t key_code(xcb_keysym_t want)
+{
+    xcb_get_keyboard_mapping_reply_t *m = keymap();
     const xcb_keysym_t *sym = xcb_get_keyboard_mapping_keysyms(m);
     int n = xcb_get_keyboard_mapping_keysyms_length(m), code = 0;
     for (int i = 0; i < n && !code; i++)
-        if (sym[i] == 0xff1b)
-            code = s->min_keycode + i / m->keysyms_per_keycode;
+        if (sym[i] == want)
+            code = xcb_get_setup(x)->min_keycode + i / m->keysyms_per_keycode;
     free(m);
     if (!code)
-        die("no Escape key");
+        die("no such key");
     return (uint8_t)code;
+}
+
+static void print_key(uint8_t code)
+{
+    xcb_get_keyboard_mapping_reply_t *m = keymap();
+    printf("got 0x%x\n", (unsigned)xcb_get_keyboard_mapping_keysyms(
+                             m)[(code - xcb_get_setup(x)->min_keycode) * m->keysyms_per_keycode]);
+    fflush(stdout);
+    free(m);
+}
+
+/* Ctrl+Super+name down, or up. */
+static void shortcut(const char *name, bool down)
+{
+    uint8_t keys[3] = {key_code(symbol("Control_L")), key_code(symbol("Super_L")),
+                       key_code(symbol(name))};
+    for (int i = 0; i < 3; i++)
+        fake(down ? XCB_KEY_PRESS : XCB_KEY_RELEASE, keys[down ? i : 2 - i]);
+}
+
+static void tap(const char *name)
+{
+    fake(XCB_KEY_PRESS, key_code(symbol(name)));
+    fake(XCB_KEY_RELEASE, key_code(symbol(name)));
+}
+
+static void swap_keys(const char *a, const char *b)
+{
+    uint8_t code[2] = {key_code(symbol(a)), key_code(symbol(b))};
+    xcb_get_keyboard_mapping_reply_t *m = keymap();
+    int per = m->keysyms_per_keycode;
+    for (int i = 0; i < 2; i++)
+        xcb_change_keyboard_mapping(x, 1, code[i], (uint8_t)per,
+                                    xcb_get_keyboard_mapping_keysyms(m) +
+                                        (code[1 - i] - xcb_get_setup(x)->min_keycode) * per);
+    sync_x();
+    free(m);
+}
+
+/* Gives the window a w x h pointer with its hotspot at hx, hy: all magenta, or
+ * nothing to see. */
+static void set_cursor(int w, int h, int hx, int hy, bool shown)
+{
+    xcb_pixmap_t bits = xcb_generate_id(x);
+    xcb_gcontext_t one = xcb_generate_id(x);
+    xcb_cursor_t cur = xcb_generate_id(x);
+    uint32_t set = shown;
+    xcb_rectangle_t all = {0, 0, (uint16_t)w, (uint16_t)h};
+    xcb_create_pixmap(x, 1, bits, scr->root, (uint16_t)w, (uint16_t)h);
+    xcb_create_gc(x, one, bits, XCB_GC_FOREGROUND, &set);
+    xcb_poly_fill_rectangle(x, bits, one, 1, &all);
+    xcb_create_cursor(x, cur, bits, bits, 0xffff, 0, 0xffff, 0, 0, 0, (uint16_t)hx, (uint16_t)hy);
+    xcb_change_window_attributes(x, win, XCB_CW_CURSOR, &cur);
+    xcb_free_cursor(x, cur);
+    xcb_free_gc(x, one);
+    xcb_free_pixmap(x, bits);
 }
 
 int main(int argc, char **argv)
 {
     action act[16];
     int acts = 0;
-    bool painting = true;
-    const char *go = NULL;
+    bool painting = true, wander = false;
+    const char *go = NULL, *grab = NULL, *held = NULL;
+    uint64_t let_go = 0;
     for (int i = 1; i < argc; i++) {
         const char *s = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(s, "--static")) {
@@ -161,6 +257,8 @@ int main(int argc, char **argv)
                 cls = v;
             else if (!strcmp(s, "--go"))
                 go = v;
+            else if (!strcmp(s, "--grab-key"))
+                grab = v;
             else if (!strcmp(s, "--border"))
                 border = atoi(v);
             else if (strcmp(s, "--size") || sscanf(v, "%dx%d", &width, &height) != 2)
@@ -175,6 +273,8 @@ int main(int argc, char **argv)
             if (n >= sizeof a->name)
                 die("bad action");
             memcpy(a->name, s, n);
+            if (eq && (size_t)(at - eq) <= sizeof a->arg)
+                memcpy(a->arg, eq + 1, (size_t)(at - eq) - 1);
             if (eq)
                 sscanf(eq + 1, "%d%*[x,]%d", &a->a, &a->b);
             a->at_ns = strtoull(at + 1, NULL, 10) * 1000000ull;
@@ -186,12 +286,19 @@ int main(int argc, char **argv)
     scr = xcb_setup_roots_iterator(xcb_get_setup(x)).data;
     gc = xcb_generate_id(x);
     xcb_create_gc(x, gc, scr->root, 0, NULL);
+    if (grab)
+        xcb_grab_key(x, 0, scr->root, XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_4,
+                     key_code(symbol(grab)), XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
     open_window();
 
     uint64_t t0 = go ? 0 : xrd_now_ns(), reopen = 0;
     for (;;) {
-        for (xcb_generic_event_t *e; (e = xcb_poll_for_event(x));)
+        for (xcb_generic_event_t *e; (e = xcb_poll_for_event(x));) {
+            const xcb_key_press_event_t *k = (const xcb_key_press_event_t *)e;
+            if (e->response_type == XCB_KEY_PRESS && k->event == win)
+                print_key(k->detail);
             free(e);
+        }
         uint64_t now = xrd_now_ns();
         if (!t0 && access(go, F_OK) == 0)
             t0 = now;
@@ -234,11 +341,55 @@ int main(int argc, char **argv)
                 fake(XCB_BUTTON_PRESS, (uint8_t)a->a);
                 fake(XCB_BUTTON_RELEASE, (uint8_t)a->a);
             } else if (!strcmp(a->name, "escape")) {
-                fake(XCB_KEY_PRESS, escape_code());
-                fake(XCB_KEY_RELEASE, escape_code());
+                tap("Escape");
+            } else if (!strcmp(a->name, "pointer")) {
+                sync_x(); /* after a click: the server has seen it */
+                set_cursor(8, 16, 2, 3, true);
+                xcb_warp_pointer(x, XCB_NONE, win, 0, 0, 0, 0, (int16_t)a->a, (int16_t)a->b);
+            } else if (!strcmp(a->name, "hide-pointer")) {
+                set_cursor(1, 1, 0, 0, false);
+            } else if (!strcmp(a->name, "wander")) {
+                wander = true;
+            } else if (!strcmp(a->name, "key")) {
+                shortcut(a->arg, true);
+                shortcut(a->arg, false);
+            } else if (!strcmp(a->name, "hold-key")) {
+                char *ms = strchr(a->arg, ',');
+                if (!ms || held)
+                    die("bad hold-key");
+                *ms = '\0';
+                held = a->arg;
+                let_go = now + strtoull(ms + 1, NULL, 10) * 1000000ull;
+                shortcut(held, true);
+            } else if (!strcmp(a->name, "tap")) {
+                tap(a->arg);
+            } else if (!strcmp(a->name, "locks")) {
+                tap("Caps_Lock");
+                tap("Num_Lock");
+            } else if (!strcmp(a->name, "swap-keys")) {
+                char *b = strchr(a->arg, ',');
+                if (!b)
+                    die("bad swap-keys");
+                *b = '\0';
+                swap_keys(a->arg, b + 1);
+            } else if (!strcmp(a->name, "print-focus")) {
+                xcb_get_input_focus_reply_t *f =
+                    xcb_get_input_focus_reply(x, xcb_get_input_focus(x), NULL);
+                printf("focus 0x%x\n", f ? (unsigned)f->focus : 0u);
+                fflush(stdout);
+                free(f);
             } else {
                 die("unknown action");
             }
+        }
+        if (held && now >= let_go) {
+            shortcut(held, false);
+            held = NULL;
+        }
+        if (wander && win) {
+            static int step;
+            step = (step + 7) % 300;
+            xcb_warp_pointer(x, XCB_NONE, win, 0, 0, 0, 0, (int16_t)(20 + step), 50);
         }
         if (reopen && now >= reopen) {
             reopen = 0;
