@@ -45,6 +45,12 @@ glasses() {
     _xsf="$work/$_name.status"
     XRD_STATUS=$_xsf XRD_DRIVER=$_driver XRD_FAKE=$fake \
     xvfb-run -a -s "-noreset -screen 0 3840x1080x24" sh -c '
+        # Xvfb 26.1 starts its output in its default 1280x1024, whatever -screen says,
+        # and has no 3840x1080 mode; older versions start with exactly that one.
+        if ! xrandr | grep -q "^ *3840x1080 "; then
+            xrandr --newmode 3840x1080 0 3840 0 0 0 1080 0 0 0 &&
+                xrandr --addmode screen 3840x1080 || exit 91
+        fi
         xrandr --output screen --off --fb 1920x1080 || exit 90
         if [ "$XRD_DRIVER" != none ]; then
             if [ "$XRD_DRIVER" = ignore ]; then
