@@ -1175,7 +1175,8 @@ flicker` on a near-static shot, `--timing-log` with 3D on against off.
 - Guards: `--enable-nonfree` in `ffprobe -hide_banner -buildconf` stops the build (the configure line
   is printed); so does a bundled package whose licence is not on the open-source list. A bare
   `custom` licence passes only for the packages in `REVIEWED_CUSTOM` (someone read their text), so a
-  new one stops the build until it is reviewed.
+  new one stops the build until it is reviewed. `REVIEWED_REFS` does the same for a
+  `LicenseRef-` name, per package (leancrypto, a dependency MSYS2 added in December 2026).
 - Shared with the macOS bundle (`packaging/bundle_common.py`): the meson version, the non-free check,
   `ffprobe -buildconf`, COPYING and the sharpen shader's licence, the xrdome and ffprobe sections of
   SOURCES.md. The dependency walks, package managers and SOURCES.md tables differ and stay apart.
