@@ -439,8 +439,9 @@ screen: head-locked" ]
     check "$n: each shortcut acts once" $?
 done
 grep -qx "focus $(window keys 1)" "$work/keys.client1"; check "keys: the captured window has the focus" $?
-[ "$(grep -c '^got 0x64$' "$work/keys.client1")" = 1 ]
-check "keys: D alone goes to the window, Ctrl+Super+D does not" $?
+# apart from Control and Super themselves (0xff..)
+[ "$(grep '^got' "$work/keys.client1" | grep -v '^got 0xff')" = "got 0x64" ]
+check "keys: D alone goes to the window, and no shortcut does" $?
 quiet hold
 [ "$(count hold '^depth: on')" = 1 ] && [ "$(count hold '^depth: off')" = 0 ]
 check "hold: a held Ctrl+Super+D acts once" $?
