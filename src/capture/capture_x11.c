@@ -121,6 +121,9 @@ struct xrd_capture {
     } keys[KEYS_MAX];
     size_t keys_at, keys_n;
 
+    xcb_window_t clock;     /* server_time's own window, while it asks */
+    xcb_timestamp_t time;
+
     char err[256];
 };
 
@@ -513,7 +516,8 @@ static xcb_keysym_t key_symbol(const xrd_capture *c, const xcb_get_keyboard_mapp
                                int code, int column)
 {
     int i = (code - xcb_get_setup(c->x)->min_keycode) * m->keysyms_per_keycode + column;
-    if (column >= m->keysyms_per_keycode || i < 0 || i >= xcb_get_keyboard_mapping_keysyms_length(m))
+    int n = xcb_get_keyboard_mapping_keysyms_length(m);
+    if (column >= m->keysyms_per_keycode || i < 0 || i >= n)
         return 0;
     return xcb_get_keyboard_mapping_keysyms(m)[i];
 }
@@ -1022,6 +1026,8 @@ static void handle_event(xrd_capture *c, const xcb_generic_event_t *ev, uint64_t
         const xcb_property_notify_event_t *e = (const void *)ev;
         if (e->window == c->root && e->atom == c->atom[A_CLIENT_LIST])
             c->list_dirty = true;
+        else if (c->clock && e->window == c->clock)
+            c->time = e->time;
         break;
     }
     default:
@@ -1384,8 +1390,30 @@ bool xrd_capture_next_key(xrd_capture *c, int32_t *sdl_key, bool *repeat)
     return true;
 }
 
+/* The server's time now, which it tells only in events: here in that of a
+ * property changed on a window made for it. Waits for the server. 0, which
+ * means "now" in requests, when it did not say. */
+static xcb_timestamp_t server_time(xrd_capture *c)
+{
+    uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+    c->time = XCB_CURRENT_TIME;
+    c->clock = xcb_generate_id(c->x);
+    xcb_create_window(c->x, 0, c->clock, c->root, -1, -1, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY,
+                      XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &mask);
+    xcb_change_property(c->x, XCB_PROP_MODE_REPLACE, c->clock, XCB_ATOM_WM_NAME, XCB_ATOM_STRING,
+                        8, 0, "");
+    xcb_destroy_window(c->x, c->clock);
+    free(xcb_get_input_focus_reply(c->x, xcb_get_input_focus(c->x), NULL));
+    handle_events(c); /* all before that reply are here */
+    c->clock = XCB_NONE;
+    return c->time;
+}
+
 void xrd_capture_give_focus(xrd_capture *c)
 {
+    /* marco warns of a request without a time, and a window manager may take
+     * it for an old one. */
+    xcb_timestamp_t now = c->have_wm ? server_time(c) : XCB_CURRENT_TIME;
     /* A hidden window stays hidden: activating it would open it. */
     if (c->state != XRD_CAP_LIVE)
         return;
@@ -1395,12 +1423,12 @@ void xrd_capture_give_focus(xrd_capture *c)
         xcb_client_message_event_t ev = {.response_type = XCB_CLIENT_MESSAGE, .format = 32,
                                          .window = c->win.id,
                                          .type = c->atom[A_ACTIVE_WINDOW],
-                                         .data.data32 = {2, XCB_CURRENT_TIME}};
+                                         .data.data32 = {2, now}};
         xcb_send_event(c->x, 0, c->root,
                        XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT,
                        (const char *)&ev);
     } else {
-        xcb_set_input_focus(c->x, XCB_INPUT_FOCUS_POINTER_ROOT, c->win.id, XCB_CURRENT_TIME);
+        xcb_set_input_focus(c->x, XCB_INPUT_FOCUS_POINTER_ROOT, c->win.id, now);
     }
     xcb_flush(c->x);
 }
