@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -70,7 +70,7 @@ jobs:
 
       - name: Upload test log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: testlog
           path: build/meson-logs/testlog.txt
@@ -81,7 +81,7 @@ jobs:
     container: archlinux:latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # sdl2-compat is Arch's SDL2 (SDL2's API on SDL3; it provides sdl2).
       # xorg-server-xvfb ships both Xvfb and xvfb-run. The container has no
@@ -164,7 +164,7 @@ jobs:
 
       - name: Upload test log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: testlog-arch
           path: build/meson-logs/testlog.txt
@@ -176,7 +176,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Homebrew's mpv.pc requires libarchive, which is keg-only, so its .pc
       # is not on pkg-config's default path and mpv's cflags cannot resolve.
@@ -272,7 +272,7 @@ jobs:
       # upload-artifact zips what it uploads and drops file modes, so it gets the
       # finished zip (the modes live inside it): the download is a zip holding the zip.
       - name: Upload the test bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: xrdome-macos-arm64
           path: dist/xrdome-*-macos-arm64.zip
@@ -280,7 +280,7 @@ jobs:
 
       - name: Upload test log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: testlog-macos
           path: build/meson-logs/testlog.txt
@@ -290,7 +290,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -312,7 +312,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -406,7 +406,7 @@ jobs:
           ./build/xrdome --version
 
       - name: Upload the tarball
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: xrdome-dist
           path: |
@@ -424,9 +424,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: xrdome-dist
           path: dist-files
@@ -480,9 +480,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: xrdome-dist
           path: release-files
@@ -532,7 +532,7 @@ jobs:
         shell: pwsh
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: msys2/setup-msys2@v2
         with:
@@ -565,7 +565,7 @@ jobs:
 
       - name: Upload test log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: testlog-windows
           path: build/meson-logs/testlog.txt
@@ -595,7 +595,7 @@ jobs:
       # upload-artifact zips what it uploads: the download is a zip holding the
       # zip (stored, not compressed again).
       - name: Upload the Windows zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: xrdome-win64
           path: dist/xrdome-*-win64.zip
