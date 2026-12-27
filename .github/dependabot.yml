@@ -1,0 +1,27 @@
+# Dependabot keeps the pinned action SHAs in .github/workflows/ and the Android build's Gradle
+# dependencies under android/ current. Weekly and grouped: at most one PR per ecosystem on a
+# Monday. Meson, the Gentoo ebuilds, and tools/xrdome_tools (standard library only) are not
+# ecosystems Dependabot reads.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # gradle/actions stays on v5: from v6 its caching is a proprietary component with Gradle's own
+    # terms of use. Patch and minor releases of v5 still arrive.
+    ignore:
+      - dependency-name: "gradle/actions*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      gradle:
+        patterns: ["*"]
